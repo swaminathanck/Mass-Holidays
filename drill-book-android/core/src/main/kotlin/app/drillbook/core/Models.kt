@@ -18,6 +18,20 @@ data class AppState(
     val planHistory: List<Plan> = emptyList(),
     /** Health Connect record ids already turned into events. */
     val seenRecordIds: Set<String> = emptySet(),
+    /** Workouts waiting for the athlete's own feedback. Each reaches the coach once answered or skipped. */
+    val awaitingFeedback: List<FeedbackRequest> = emptyList(),
+)
+
+/** A finished workout or activity, held back until the athlete says how it went. */
+data class FeedbackRequest(
+    val sessionId: String,
+    val createdAt: String,
+    /** Short label for the prompt, e.g. "Push" or "Outdoor run, 28 min". */
+    val title: String,
+    val source: String,
+    val kind: String,
+    /** The event text the coach will see, before feedback is added. */
+    val summary: String,
 )
 
 data class Profile(
@@ -76,6 +90,10 @@ data class SessionLog(
     val avgHr: Int? = null,
     val kcal: Int? = null,
     val source: String = Source.MANUAL,
+    /** The athlete's own words about the session, typed or dictated. */
+    val feedback: String? = null,
+    /** Perceived effort, 1 (very easy) to 10 (maximal). */
+    val effort: Int? = null,
 )
 
 data class BodyMetric(
@@ -119,6 +137,11 @@ object Kind {
     const val BODY_COMPOSITION = "body_composition"
     const val RECOVERY = "recovery"
     const val NOTE = "note"
+}
+
+object Feedback {
+    /** After this long without an answer, a workout goes to the coach without feedback. */
+    const val WAIT_HOURS = 12L
 }
 
 data class CoachNote(

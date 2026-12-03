@@ -37,6 +37,7 @@ Two modules. Logic that can be tested on the JVM goes in `core`. Only Android-sp
     - server-side refusal fallbacks are enabled through an extra beta header and body property
     - the reply is parsed into `CoachReply`, whose snake_case `@JsonProperty` names must match the schema
     - `ContextBuilder` builds the user message: the new inputs first, then a JSON block of profile, plan and recent history
+  - **Feedback gating:** a workout (an app session from `Engine.logSession`, or a watch workout from `HealthSync`) does not go straight to `addEvent`. It is held in `AppState.awaitingFeedback` as a `FeedbackRequest`. `Engine.giveFeedback` or `skipFeedback` stores the text and effort on the `SessionLog` and only then emits the event, with the feedback appended to its summary. `Engine.releaseStaleFeedback`, called at the start of every `syncAndCoach`, skips requests older than `Feedback.WAIT_HOURS` (12).
   - `PlanUpdater.kt`: validates Claude's plan before it replaces the current one. It clamps ranges, caps weight jumps at min(5 kg, max(2.5 kg, 10%)), rejects plans with fewer than 2 or more than 6 days, empty days or duplicate days, bumps `plan.version`, keeps the last 10 plans in `planHistory` for undo, and clears the reviewed event ids.
 - **`app/` (Android):**
   - `HealthSync.kt` reads Health Connect records from the last 14 days. It dedupes them by record id in `AppState.seenRecordIds` and turns new ones into metrics, sessions, dailies and events. The source is inferred from `dataOrigin.packageName`: containing "inbody" means InBody; containing "shealth" or "samsung" means Samsung Health. Steps update dailies but deliberately emit no event.
@@ -44,6 +45,8 @@ Two modules. Logic that can be tested on the JVM goes in `core`. Only Android-sp
     - `syncAndCoach()` is mutex-guarded: it pulls Health Connect data, then calls the coach if any events are pending. When it applies a result it copies only the coach-owned fields onto a fresh `store.load()`, so inputs logged during the API call are kept.
     - The API key is stored in `EncryptedSharedPreferences`.
     - `SyncWorker` runs the same sync every hour through WorkManager.
-  - `MainActivity.kt` holds every Compose screen: Today (including the in-session logger), Plan, Progress and Connect. Health Connect permissions are declared in `AndroidManifest.xml` and requested from the Connect screen. Adding a record type means updating both the manifest and `HealthSync.readPermissions`.
+  - `Notifier.kt` posts a "How did it go?" notification for each new watch workout awaiting feedback. It needs POST_NOTIFICATIONS, which `MainActivity` requests on Android 13+.
+  - `MainActivity.kt` holds every Compose screen. The Today screen starts with a `FeedbackCard` per awaiting workout: effort chips, a text field, and voice dictation through `RecognizerIntent` (declared under `<queries>` in the manifest).
+  - Screens: Today (including the in-session logger), Plan, Progress and Connect. Health Connect permissions are declared in `AndroidManifest.xml` and requested from the Connect screen. Adding a record type means updating both the manifest and `HealthSync.readPermissions`.
 
 When changing what Claude returns, update `CoachReply`, `schema()`, `PlanUpdater` and the test helper `replyFrom` in `CoreTest` together.

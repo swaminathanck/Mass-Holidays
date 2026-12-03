@@ -29,14 +29,33 @@ class CoreTest {
     )
 
     @Test
-    fun logSessionQueuesEventAndAdvancesRotation() {
+    fun loggedSessionWaitsForFeedbackThenReachesCoachWithIt() {
         val s0 = AppState()
         val push = Engine.nextDay(s0)!!
         val s1 = Engine.logSession(s0, push, mapOf("bench" to listOf(SetLog(8, 60.0), SetLog(8, 60.0))), 55, now)
         assertEquals(1, s1.sessions.size)
         assertEquals(1, s1.nextIndex)
-        assertEquals(1, s1.pendingEventIds.size)
-        assertTrue(s1.events.last().summary.contains("Barbell bench press"))
+        assertTrue(s1.pendingEventIds.isEmpty(), "nothing goes to the coach before feedback")
+        assertEquals(1, s1.awaitingFeedback.size)
+
+        val id = s1.awaitingFeedback.single().sessionId
+        val s2 = Engine.giveFeedback(s1, id, "Bench felt light, shoulder a bit tight on dips", 7, now)
+        assertTrue(s2.awaitingFeedback.isEmpty())
+        assertEquals(1, s2.pendingEventIds.size)
+        val summary = s2.events.last().summary
+        assertTrue(summary.contains("Barbell bench press") && summary.contains("effort 7/10") && summary.contains("shoulder a bit tight"))
+        assertEquals("Bench felt light, shoulder a bit tight on dips", s2.sessions.single().feedback)
+        assertTrue(ContextBuilder.build(s2, s2.events, now).contains("athlete_feedback"))
+    }
+
+    @Test
+    fun unansweredFeedbackIsReleasedAfterWaitWindow() {
+        val s1 = Engine.logSession(AppState(), Engine.nextDay(AppState())!!, emptyMap(), 40, now)
+        assertEquals(s1, Engine.releaseStaleFeedback(s1, now.plusHours(1)))
+        val s2 = Engine.releaseStaleFeedback(s1, now.plusHours(Feedback.WAIT_HOURS + 1))
+        assertTrue(s2.awaitingFeedback.isEmpty())
+        assertTrue(s2.events.last().summary.endsWith("Athlete gave no feedback."))
+        assertEquals(1, s2.pendingEventIds.size)
     }
 
     @Test

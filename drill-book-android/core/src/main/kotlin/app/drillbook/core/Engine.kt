@@ -36,8 +36,36 @@ object Engine {
         val rotation = state.plan.rotation
         val idx = rotation.indexOfFirst { it.id == day.id }.takeIf { it >= 0 } ?: state.nextIndex
         val next = state.copy(sessions = state.sessions + log, nextIndex = (idx + 1) % maxOf(1, rotation.size))
-        return addEvent(next, Source.MANUAL, Kind.SESSION, summary, now)
+        return requestFeedback(next, FeedbackRequest(log.id, now.toString(), day.name, Source.MANUAL, Kind.SESSION, summary))
     }
+
+    /** Hold a finished workout until the athlete gives feedback (or skips). Nothing reaches the coach yet. */
+    fun requestFeedback(state: AppState, request: FeedbackRequest): AppState =
+        if (state.awaitingFeedback.any { it.sessionId == request.sessionId }) state
+        else state.copy(awaitingFeedback = state.awaitingFeedback + request)
+
+    /** Attach the athlete's words and effort to the workout and queue it, feedback included, for the coach. */
+    fun giveFeedback(state: AppState, sessionId: String, text: String, effort: Int?, now: ZonedDateTime = ZonedDateTime.now()): AppState {
+        val req = state.awaitingFeedback.firstOrNull { it.sessionId == sessionId } ?: return state
+        val words = text.trim().take(2000)
+        val rpe = effort?.coerceIn(1, 10)
+        val s = state.copy(
+            sessions = state.sessions.map { if (it.id == sessionId) it.copy(feedback = words.ifEmpty { null }, effort = rpe) else it },
+            awaitingFeedback = state.awaitingFeedback - req,
+        )
+        val parts = listOfNotNull(rpe?.let { "effort $it/10" }, words.takeIf { it.isNotEmpty() }?.let { "\"$it\"" })
+        val tail = if (parts.isEmpty()) " Athlete gave no feedback." else " Athlete feedback: ${parts.joinToString(", ")}."
+        return addEvent(s, req.source, req.kind, req.summary + tail, now)
+    }
+
+    fun skipFeedback(state: AppState, sessionId: String, now: ZonedDateTime = ZonedDateTime.now()): AppState =
+        giveFeedback(state, sessionId, "", null, now)
+
+    /** Workouts nobody answered for [Feedback.WAIT_HOURS] go to the coach without feedback, so reviews never stall. */
+    fun releaseStaleFeedback(state: AppState, now: ZonedDateTime = ZonedDateTime.now()): AppState =
+        state.awaitingFeedback
+            .filter { runCatching { ZonedDateTime.parse(it.createdAt).plusHours(Feedback.WAIT_HOURS).isBefore(now) }.getOrDefault(true) }
+            .fold(state) { s, req -> skipFeedback(s, req.sessionId, now) }
 
     fun logWeight(state: AppState, kg: Double, now: ZonedDateTime = ZonedDateTime.now()): AppState {
         val date = now.toLocalDate().toString()

@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Health Connect: what Drill Book reads from Samsung Health (Galaxy Watch) and InBody. -->
     <uses-permission android:name="android.permission.health.READ_EXERCISE" />
@@ -17,6 +18,10 @@
 
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
+        <!-- Voice feedback uses the phone's speech-to-text screen. -->
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
     </queries>
 
     <application

@@ -14,6 +14,7 @@ import androidx.work.WorkerParameters
 import app.drillbook.core.AppState
 import app.drillbook.core.ClaudeCoach
 import app.drillbook.core.CoachResult
+import app.drillbook.core.Engine
 import app.drillbook.core.StateStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,7 +52,21 @@ object Repo {
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
         )
         health = HealthSync(app)
+        appContext = app
         _state.value = store.load()
+    }
+
+    private lateinit var appContext: Context
+
+    /** Save the athlete's feedback on a workout; the caller then runs [syncAndCoach] so Claude reviews it. */
+    fun giveFeedback(sessionId: String, text: String, effort: Int?) {
+        update { Engine.giveFeedback(it, sessionId, text, effort) }
+        Notifier.cancel(appContext, sessionId)
+    }
+
+    fun skipFeedback(sessionId: String) {
+        update { Engine.skipFeedback(it, sessionId) }
+        Notifier.cancel(appContext, sessionId)
     }
 
     fun health(): HealthSync = health
@@ -71,10 +86,14 @@ object Repo {
             _busy.value = true
             try {
                 if (pullHealth) runCatching {
+                    val before = store.load().awaitingFeedback.map { it.sessionId }.toSet()
                     val pulled = health.pull(store.load())
                     _state.value = store.update { pulled }
+                    pulled.awaitingFeedback.filter { it.sessionId !in before }.forEach { Notifier.askForFeedback(appContext, it) }
                 }.onFailure { _status.value = "Couldn't read Health Connect: ${it.message}" }
 
+                // Workouts left unanswered too long go to the coach without feedback.
+                _state.value = store.update { Engine.releaseStaleFeedback(it) }
                 val current = store.load()
                 if (current.pendingEventIds.isEmpty()) return@withContext
                 val key = apiKey

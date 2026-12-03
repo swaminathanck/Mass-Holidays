@@ -19,6 +19,7 @@ import androidx.health.connect.client.time.TimeRangeFilter
 import app.drillbook.core.AppState
 import app.drillbook.core.BodyMetric
 import app.drillbook.core.Engine
+import app.drillbook.core.FeedbackRequest
 import app.drillbook.core.Kind
 import app.drillbook.core.SessionLog
 import app.drillbook.core.Source
@@ -104,7 +105,12 @@ class HealthSync(private val context: Context) {
                     )
                     s = s.copy(sessions = (s.sessions + log).sortedBy { it.date })
                     val hr = avgHr?.let { ", average heart rate $it bpm" } ?: ""
-                    s = Engine.addEvent(s, origin(w), Kind.WATCH_WORKOUT, "Watch workout on ${log.date}: $name, $minutes min$hr.", now)
+                    s = Engine.requestFeedback(
+                        s, FeedbackRequest(
+                            log.id, now.toString(), "$name, $minutes min", origin(w), Kind.WATCH_WORKOUT,
+                            "Watch workout on ${log.date}: $name, $minutes min$hr.",
+                        )
+                    )
                 }
         }
 

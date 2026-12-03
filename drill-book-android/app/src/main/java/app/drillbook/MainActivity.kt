@@ -1,8 +1,13 @@
 package app.drillbook
 
+import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.speech.RecognizerIntent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -17,6 +22,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -24,6 +31,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +65,7 @@ import androidx.health.connect.client.PermissionController
 import app.drillbook.core.AppState
 import app.drillbook.core.ContextBuilder
 import app.drillbook.core.Engine
+import app.drillbook.core.FeedbackRequest
 import app.drillbook.core.SetLog
 import app.drillbook.core.Source
 import app.drillbook.core.WorkoutDay
@@ -74,6 +83,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Repo.init(this)
         Repo.schedule(this)
+        // Android 13+: allow "How did it go?" notifications for watch workouts.
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Cobalt, background = Canvas, surface = Color.White, onSurface = Ink)) {
                 App()
@@ -138,14 +151,28 @@ private fun TodayScreen(state: AppState, status: String?, busy: Boolean, refresh
 
     if (active && day != null) {
         SessionScreen(day, onDone = { sets, minutes ->
+            // The session waits for feedback (the card below) before it goes to the coach.
             Repo.update { Engine.logSession(it, day, sets, minutes) }
             active = false
-            scope.launch { Repo.syncAndCoach(pullHealth = false) }
         }, onCancel = { active = false })
         return
     }
 
     Screen {
+        state.awaitingFeedback.forEach { req ->
+            item(key = "feedback-${req.sessionId}") {
+                FeedbackCard(req,
+                    onSend = { text, effort ->
+                        Repo.giveFeedback(req.sessionId, text, effort)
+                        scope.launch { Repo.syncAndCoach(pullHealth = false) }
+                    },
+                    onSkip = {
+                        Repo.skipFeedback(req.sessionId)
+                        scope.launch { Repo.syncAndCoach(pullHealth = false) }
+                    },
+                )
+            }
+        }
         item {
             Section("Coach") {
                 if (busy || status != null) Text(status ?: "Syncing…", color = Muted, fontSize = 13.sp)
@@ -203,6 +230,40 @@ private fun QuickInputs(refresh: () -> Unit) {
     }
 }
 
+/** Asks how a workout went, typed or dictated, plus an effort score. Shown until answered or skipped. */
+@Composable
+private fun FeedbackCard(req: FeedbackRequest, onSend: (String, Int?) -> Unit, onSkip: () -> Unit) {
+    var text by rememberSaveable(req.sessionId) { mutableStateOf("") }
+    var effort by rememberSaveable(req.sessionId) { mutableStateOf<Int?>(null) }
+    var micError by remember { mutableStateOf<String?>(null) }
+    val dictate = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val heard = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!heard.isNullOrBlank()) text = if (text.isBlank()) heard else "${text.trimEnd()} $heard"
+    }
+    Section("How did ${req.title} go?") {
+        Text("Your coach reads this before changing the plan. Say what felt easy, hard, painful or boring.", color = Muted, fontSize = 13.sp)
+        Text("Effort (1 easy, 10 all-out)", fontSize = 13.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            (1..10).forEach { n ->
+                FilterChip(selected = effort == n, onClick = { effort = if (effort == n) null else n }, label = { Text("$n") })
+            }
+        }
+        OutlinedTextField(text, { text = it }, label = { Text("How it felt") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+        OutlinedButton(onClick = {
+            micError = null
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_PROMPT, "How did ${req.title} go?")
+            try { dictate.launch(intent) } catch (e: ActivityNotFoundException) { micError = "No speech-to-text on this phone. Install Google app or type instead." }
+        }, modifier = Modifier.fillMaxWidth()) { Text("🎤  Speak instead") }
+        micError?.let { Text(it, color = Color(0xFFB3261E), fontSize = 12.sp) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { onSend(text.trim(), effort) }, enabled = text.isNotBlank() || effort != null, modifier = Modifier.weight(1f)) { Text("Send to coach") }
+            TextButton(onClick = onSkip) { Text("Skip") }
+        }
+    }
+}
+
 @Composable
 private fun SessionScreen(day: WorkoutDay, onDone: (Map<String, List<SetLog>>, Int) -> Unit, onCancel: () -> Unit) {
     val started = remember { System.currentTimeMillis() }
@@ -241,7 +302,7 @@ private fun SessionScreen(day: WorkoutDay, onDone: (Map<String, List<SetLog>>, I
                     }
                 }
                 onDone(sets, ((System.currentTimeMillis() - started) / 60000).toInt().coerceAtLeast(1))
-            }, enabled = done.values.any { it }, modifier = Modifier.fillMaxWidth()) { Text("Finish and send to coach") }
+            }, enabled = done.values.any { it }, modifier = Modifier.fillMaxWidth()) { Text("Finish session") }
             TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Discard session") }
         }
     }
