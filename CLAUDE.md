@@ -1,0 +1,49 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What's here
+
+Despite the repo name, this repository holds **Drill Book**, a personal workout planner/tracker, in two independent forms. `README.md` and `Test.html` at the root are placeholders.
+
+- `drill-book/index.html`: a single-file web app (vanilla JS, no build). It is published as a claude.ai Artifact (https://claude.ai/artifact/FQxpgvrYsihwuxXcMc9vu6), so it follows the Artifact page contract: no `<html>/<head>/<body>` tags, `<title>`/`<style>` at the top, theme tokens on `:root` with dark-mode overrides. State persists through the Artifact `db` capability (`window.claude.use("db")`, private doc at `data/users/<id>/drillbook`) and falls back to `localStorage` when that's unavailable. Republish with the Artifact tool using the same file path to keep the URL.
+- `drill-book-android/`: a native Android app (Kotlin, Jetpack Compose) that reads Galaxy Watch and InBody data through Health Connect and uses the Claude API to adjust the plan. See `drill-book-android/README.md` for phone setup.
+
+The two apps share no code. The Android `DefaultPlan` mirrors the web app's starting split.
+
+## Android commands
+
+Run from `drill-book-android/`:
+
+```
+./gradlew :core:test                                   # coach + plan logic tests, no Android SDK needed
+./gradlew :core:test --tests "app.drillbook.core.CoreTest.updaterCapsBigJumpsAndClampsNumbers"   # single test
+./gradlew :app:assembleDebug                           # APK (needs Android SDK, platform 36)
+```
+
+Without an Android SDK installed, add `--configure-on-demand` so Gradle doesn't configure `:app` (AGP fails without an SDK): `gradle --configure-on-demand :core:test`. There is no lint setup.
+
+## Android architecture
+
+Two modules. Logic that can be tested on the JVM goes in `core`. Only Android-specific code goes in `app`.
+
+- **`core/` (plain Kotlin/JVM):** owns the data model and everything to do with Claude.
+  - `Models.kt`: `AppState` is the entire persisted state, saved as one JSON file by `StateStore` (Jackson, atomic temp-file write).
+  - `Engine.kt`: pure state transitions. **Every input from any source must go through `Engine.addEvent`**, which appends an `InputEvent` and adds its id to `pendingEventIds`. That queue is what drives Claude reviews.
+  - `Coach.kt`: `ClaudeCoach.review(state)` makes a single Messages API call via the Anthropic Java SDK (`com.anthropic:anthropic-java`):
+    - model `claude-opus-5-5`, effort HIGH
+    - system prompt `SYSTEM_PROMPT` (prompt-cached) holds the coaching rules
+    - structured output via a hand-built JSON schema in `schema()`; every object is closed and all fields required
+    - server-side refusal fallbacks are enabled through an extra beta header and body property
+    - the reply is parsed into `CoachReply`, whose snake_case `@JsonProperty` names must match the schema
+    - `ContextBuilder` builds the user message: the new inputs first, then a JSON block of profile, plan and recent history
+  - `PlanUpdater.kt`: validates Claude's plan before it replaces the current one. It clamps ranges, caps weight jumps at min(5 kg, max(2.5 kg, 10%)), rejects plans with fewer than 2 or more than 6 days, empty days or duplicate days, bumps `plan.version`, keeps the last 10 plans in `planHistory` for undo, and clears the reviewed event ids.
+- **`app/` (Android):**
+  - `HealthSync.kt` reads Health Connect records from the last 14 days. It dedupes them by record id in `AppState.seenRecordIds` and turns new ones into metrics, sessions, dailies and events. The source is inferred from `dataOrigin.packageName`: containing "inbody" means InBody; containing "shealth" or "samsung" means Samsung Health. Steps update dailies but deliberately emit no event.
+  - `Repo.kt`: process-wide singleton.
+    - `syncAndCoach()` is mutex-guarded: it pulls Health Connect data, then calls the coach if any events are pending. When it applies a result it copies only the coach-owned fields onto a fresh `store.load()`, so inputs logged during the API call are kept.
+    - The API key is stored in `EncryptedSharedPreferences`.
+    - `SyncWorker` runs the same sync every hour through WorkManager.
+  - `MainActivity.kt` holds every Compose screen: Today (including the in-session logger), Plan, Progress and Connect. Health Connect permissions are declared in `AndroidManifest.xml` and requested from the Connect screen. Adding a record type means updating both the manifest and `HealthSync.readPermissions`.
+
+When changing what Claude returns, update `CoachReply`, `schema()`, `PlanUpdater` and the test helper `replyFrom` in `CoreTest` together.
