@@ -60,16 +60,18 @@ fun TodayScreen(
     state: AppState,
     busy: Boolean,
     status: String?,
-    onStart: () -> Unit,
+    hasApiKey: Boolean,
+    focus: String?,
+    onFocused: () -> Unit,
     onFeedback: (String, String, Int?) -> Unit,
     onSkipFeedback: (String) -> Unit,
     onLogWeight: (Double) -> Unit,
-    openCoach: () -> Unit,
 ) {
+    val nav = LocalNav.current
     val today = LocalDate.now()
     val day = Engine.nextDay(state)
     val note = state.coachNotes.lastOrNull()
-    Screen {
+    Screen(focus, onFocused) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(today.format(DateTimeFormatter.ofPattern("EEEE d MMMM")), style = Type.headline, modifier = Modifier.weight(1f))
@@ -79,18 +81,25 @@ fun TodayScreen(
         }
         // Answering how the last workout went comes first: the coach waits for it.
         state.awaitingFeedback.forEach { req ->
-            item(key = "fb-${req.sessionId}") {
+            item(key = Focus.feedback(req.sessionId)) {
                 FeedbackCard(state, req, onSend = { t, e -> onFeedback(req.sessionId, t, e) }, onSkip = { onSkipFeedback(req.sessionId) })
             }
         }
-        if (day != null) item(key = "next") {
-            NextSession(state, day, note?.takeIf { it.nextDayId == day.id }?.nextAdvice, onStart)
+        // Nothing has ever arrived from Health Connect: point at the fix instead of empty charts later.
+        if (state.seenRecordIds.isEmpty()) item(key = "connect") {
+            Panel(modifier = Modifier.clickable { nav.to(Tab.Connect, Focus.HEALTH) }, title = "Connect your Galaxy Watch and InBody",
+                trailing = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = muted) }) {
+                Text("Workouts, sleep, heart rate and body scans then reach your coach on their own.", style = Type.body, color = muted)
+            }
+        }
+        if (day != null) item(key = Focus.NEXT) {
+            NextSession(state, day, note?.takeIf { it.nextDayId == day.id }?.nextAdvice, onStart = { nav.startSession(day.id) }, onSeePlan = { nav.to(Tab.Plan, Focus.day(day.id)) })
         }
         item(key = "week") { WeekStrip(state, today) }
         item(key = "coach") {
             val waiting = state.pendingEventIds.size
             Panel(
-                modifier = Modifier.clickable(onClick = openCoach),
+                modifier = Modifier.clickable { nav.to(Tab.Coach, note?.let { Focus.review(it.at) }) },
                 title = "Coach",
                 trailing = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Open coach", tint = muted) },
             ) {
@@ -99,16 +108,19 @@ fun TodayScreen(
                     note != null -> Text(note.motivation, style = Type.body)
                     else -> Text("Finish a session and say how it went. Your coach reviews it and adjusts the plan.", style = Type.body, color = muted)
                 }
-                if (!busy && waiting > 0) Text("$waiting new input(s) waiting for a review", style = Type.caption, color = MaterialTheme.colorScheme.primary)
+                if (!busy && waiting > 0) {
+                    if (hasApiKey) Text("$waiting new input(s) queued for the API mentor", style = Type.caption, color = muted)
+                    else OutlinedButton(onClick = { nav.to(Tab.Coach, Focus.ASK) }, modifier = Modifier.fillMaxWidth()) { Text("Review $waiting new input(s) with Claude") }
+                }
             }
         }
-        item(key = "weigh") { WeighIn(state, onLogWeight) }
+        item(key = Focus.WEIGH) { WeighIn(state, onLogWeight, onSeeTrend = { nav.to(Tab.Progress, Focus.BODY) }) }
     }
 }
 
 /** The one primary action on the screen, in the brand color. */
 @Composable
-private fun NextSession(state: AppState, day: app.drillbook.core.WorkoutDay, advice: String?, onStart: () -> Unit) {
+private fun NextSession(state: AppState, day: app.drillbook.core.WorkoutDay, advice: String?, onStart: () -> Unit, onSeePlan: () -> Unit) {
     val on = MaterialTheme.colorScheme.onPrimary
     val trainingToday = LocalDate.now().dayOfWeek.value in state.profile.trainingDays
     Panel(container = MaterialTheme.colorScheme.primary) {
@@ -136,12 +148,14 @@ private fun NextSession(state: AppState, day: app.drillbook.core.WorkoutDay, adv
             Icon(Icons.Filled.PlayArrow, contentDescription = null)
             Text(if (trainingToday) "Start session" else "Train anyway", style = Type.title, modifier = Modifier.padding(start = 8.dp))
         }
+        TextButton(onClick = onSeePlan, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColors(contentColor = on)) { Text("See the whole plan") }
     }
 }
 
 /** Monday to Sunday: planned days outlined, trained days filled, today ringed. */
 @Composable
 private fun WeekStrip(state: AppState, today: LocalDate) {
+    val nav = LocalNav.current
     val monday = today.minusDays((today.dayOfWeek.value - 1).toLong())
     val trained = state.sessions.mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }.toSet()
     val done = ContextBuilder.sessionsThisWeek(state, today)
@@ -158,7 +172,10 @@ private fun WeekStrip(state: AppState, today: LocalDate) {
                 val desc = d.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault()) + when {
                     isDone -> ", trained"; missed -> ", missed"; planned -> ", planned"; else -> ", rest day"
                 }
-                Column(Modifier.weight(1f).semantics(mergeDescendants = true) { contentDescription = desc }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val sessionThatDay = state.sessions.lastOrNull { it.date == d.toString() }
+                Column(Modifier.weight(1f)
+                    .then(if (sessionThatDay != null) Modifier.clickable { nav.to(Tab.Progress, Focus.session(sessionThatDay.id)) } else Modifier)
+                    .semantics(mergeDescendants = true) { contentDescription = desc }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Box(
                         Modifier.fillMaxWidth().aspectRatio(1f)
                             .background(if (isDone) ok.success else MaterialTheme.colorScheme.surface, CircleShape)
@@ -180,7 +197,7 @@ private fun WeekStrip(state: AppState, today: LocalDate) {
 }
 
 @Composable
-private fun WeighIn(state: AppState, onLog: (Double) -> Unit) {
+private fun WeighIn(state: AppState, onLog: (Double) -> Unit, onSeeTrend: () -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val last = state.metrics.lastOrNull { it.weightKg != null }
@@ -200,7 +217,10 @@ private fun WeighIn(state: AppState, onLog: (Double) -> Unit) {
             )
             OutlinedButton(onClick = ::submit, modifier = Modifier.heightIn(min = 48.dp)) { Text("Log weight") }
         }
-        Text("InBody scans arrive on their own once InBody shares with Health Connect.", style = Type.caption, color = muted)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("InBody scans arrive on their own through Health Connect.", style = Type.caption, color = muted, modifier = Modifier.weight(1f))
+            if (last != null) TextButton(onClick = onSeeTrend) { Text("See trend") }
+        }
     }
 }
 

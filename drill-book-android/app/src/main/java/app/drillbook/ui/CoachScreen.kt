@@ -18,10 +18,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,6 +46,9 @@ import androidx.compose.ui.unit.dp
 import app.drillbook.core.AppState
 import app.drillbook.core.ChatCoach
 import app.drillbook.core.CoachNote
+import app.drillbook.core.Engine
+import app.drillbook.core.InputEvent
+import app.drillbook.core.Kind
 
 private const val CLAUDE_APP = "com.anthropic.claude"
 
@@ -56,10 +61,12 @@ fun CoachScreen(
     onNote: (String) -> Unit,
     onApplyReply: (String) -> String?,
     onReviewNow: () -> Unit,
+    focus: String?,
+    onFocused: () -> Unit,
 ) {
     val latest = state.coachNotes.lastOrNull()
     val waiting = state.pendingEventIds.size
-    Screen {
+    Screen(focus, onFocused) {
         item { Text("Coach", style = Type.headline) }
         if (busy || status != null) item {
             Panel {
@@ -67,24 +74,25 @@ fun CoachScreen(
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
-        item {
-            if (latest == null) Panel(title = "No review yet") {
+        if (latest == null) item("none") {
+            Panel(title = "No review yet") {
                 Text("Finish a session and say how it went, or send a note below. Then review it with Claude.", style = Type.body, color = muted)
-            } else Review(latest, expandedByDefault = true)
-        }
-        item { NoteToCoach(onNote) }
-        item { AskClaude(state, waiting, hasApiKey, onApplyReply, onReviewNow, busy) }
+            }
+        } else item(Focus.review(latest.at)) { Review(state, latest, expandedByDefault = true, latest = true) }
+        item(Focus.NOTE) { NoteToCoach(onNote) }
+        item(Focus.ASK) { AskClaude(state, waiting, hasApiKey, onApplyReply, onReviewNow, busy) }
         val earlier = state.coachNotes.dropLast(1).reversed().take(8)
         if (earlier.isNotEmpty()) {
             item { Text("Earlier reviews", style = Type.title, modifier = Modifier.padding(top = 8.dp)) }
-            earlier.forEach { n -> item(key = n.at) { Review(n, expandedByDefault = false) } }
+            earlier.forEach { n -> item(key = Focus.review(n.at)) { Review(state, n, expandedByDefault = focus == Focus.review(n.at), latest = false) } }
         }
     }
 }
 
 @Composable
-private fun Review(n: CoachNote, expandedByDefault: Boolean) {
-    var open by rememberSaveable(n.at) { mutableStateOf(expandedByDefault) }
+private fun Review(state: AppState, n: CoachNote, expandedByDefault: Boolean, latest: Boolean) {
+    val nav = LocalNav.current
+    var open by rememberSaveable(n.at, expandedByDefault) { mutableStateOf(expandedByDefault) }
     Panel(
         modifier = Modifier.animateContentSize().clickable { open = !open },
         title = if (open) n.motivation else n.motivation.take(80) + if (n.motivation.length > 80) "…" else "",
@@ -96,6 +104,10 @@ private fun Review(n: CoachNote, expandedByDefault: Boolean) {
             if (n.nextAdvice.isNotBlank()) {
                 Text("Next session", style = Type.title)
                 Text(n.nextAdvice, style = Type.body)
+                val next = Engine.nextDay(state)
+                if (latest && next != null && next.id == n.nextDayId) {
+                    Button(onClick = { nav.startSession(next.id) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Start ${next.name}") }
+                }
             }
             if (n.changes.isNotEmpty()) {
                 Text("What changed", style = Type.title)
@@ -105,8 +117,42 @@ private fun Review(n: CoachNote, expandedByDefault: Boolean) {
                         Text(c, style = Type.body, modifier = Modifier.weight(1f))
                     }
                 }
+                TextButton(onClick = { nav.to(Tab.Plan, Focus.CHANGES) }) { Text("See it in the plan") }
+            }
+            // What this review was based on, each linking to where it lives.
+            val inputs = Engine.inputsOf(state, n)
+            if (inputs.isNotEmpty()) {
+                Text("Based on", style = Type.title)
+                inputs.forEach { e -> InputRow(state, e) }
             }
         }
+    }
+}
+
+@Composable
+private fun InputRow(state: AppState, e: InputEvent) {
+    val nav = LocalNav.current
+    val session = e.ref?.let { r -> state.sessions.firstOrNull { it.id == r } }
+    val target: Pair<Tab, String>? = when {
+        session != null -> Tab.Progress to Focus.session(session.id)
+        e.ref?.startsWith("metric:") == true -> Tab.Progress to Focus.BODY
+        e.ref?.startsWith("day:") == true -> Tab.Progress to Focus.RECOVERY
+        else -> null
+    }
+    val label = when {
+        session != null -> "${session.dayName}, ${shortDate(session.date)}" + (session.effort?.let { " · effort $it" } ?: "")
+        e.kind == Kind.NOTE -> "Your note: " + e.summary.removePrefix("Athlete note: ").take(90)
+        else -> e.summary.take(90)
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 40.dp).then(if (target != null) Modifier.clickable { nav.to(target.first, target.second) } else Modifier),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = Type.body)
+            Text(sourceName(e.source), style = Type.caption, color = muted)
+        }
+        if (target != null) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Open", tint = muted)
     }
 }
 

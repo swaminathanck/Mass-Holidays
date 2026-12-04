@@ -49,6 +49,12 @@ class ScreensTest {
         s = Engine.giveFeedback(s, s.awaitingFeedback.single().sessionId, "Bench felt light, shoulder a bit tight on dips", 6, now.minusDays(2))
         s = Engine.logWeight(s, 70.4, now.minusDays(20))
         s = Engine.logWeight(s, 69.6, now.minusDays(1))
+        val reviewed = s.events.map { it.id }
+        val v1 = s.plan
+        s = s.copy(
+            plan = v1.copy(version = 2, rotation = v1.rotation.map { d -> d.copy(exercises = d.exercises.map { if (it.id == "bench") it.copy(targetKg = 62.5) else it }) }),
+            planHistory = listOf(v1), pendingEventIds = emptyList(),
+        )
         val pull = s.plan.rotation[1]
         s = Engine.logSession(s, pull, mapOf("row" to List(4) { SetLog(10, 60.0) }), 48, now)
         return s.copy(
@@ -56,7 +62,7 @@ class ScreensTest {
                 CoachNote(now.minusDays(2).toString(), "Bench hit 8 reps on all four sets at 60 kg with effort 6, and you said it felt light. That is room to progress.",
                     s.plan.rotation[1].id, "Keep rows at 60 kg and add a set of chin-ups if your shoulder is fine.",
                     "Three sessions this week and bench is moving. Keep the streak going on Monday.",
-                    listOf("Bench up to 62.5 kg: every set reached 8 reps at effort 6.", "Dips held at bodyweight while your shoulder settles."), 2, emptyList()),
+                    listOf("Bench up to 62.5 kg: every set reached 8 reps at effort 6.", "Dips held at bodyweight while your shoulder settles."), 2, reviewed),
             ),
         )
     }
@@ -68,15 +74,23 @@ class ScreensTest {
 
     @Test fun todayDark() {
         paparazzi.unsafeUpdateConfig(DeviceConfig.PIXEL_6.copy(nightMode = NightMode.NIGHT))
-        paparazzi.snapshot { Frame { TodayScreen(sample(), false, null, {}, { _, _, _ -> }, {}, {}, {}) } }
+        paparazzi.snapshot { Frame { TodayScreen(sample(), false, null, false, null, {}, { _, _, _ -> }, {}, {}) } }
     }
     @Test fun todayLong() {
         paparazzi.unsafeUpdateConfig(DeviceConfig.PIXEL_6.copy(screenHeight = 5600))
-        paparazzi.snapshot { Frame { TodayScreen(sample(), false, null, {}, { _, _, _ -> }, {}, {}, {}) } }
+        paparazzi.snapshot { Frame { TodayScreen(sample(), false, null, false, null, {}, { _, _, _ -> }, {}, {}) } }
     }
-    @Test fun today() = paparazzi.snapshot { Frame { TodayScreen(sample(), false, null, {}, { _, _, _ -> }, {}, {}, {}) } }
+    @Test fun today() = paparazzi.snapshot { Frame { TodayScreen(sample(), false, null, false, null, {}, { _, _, _ -> }, {}, {}) } }
     @Test fun session() = paparazzi.snapshot { Frame { SessionScreen(AppState().plan.rotation[0], { _, _ -> }, {}) } }
-    @Test fun coach() = paparazzi.snapshot { Frame { CoachScreen(sample(), false, null, false, {}, { null }, {}) } }
-    @Test fun plan() = paparazzi.snapshot { Frame { PlanScreen(sample(), {}) } }
-    @Test fun progress() = paparazzi.snapshot { Frame { ProgressScreen(sample()) } }
+    @Test fun coach() = paparazzi.snapshot { Frame { CoachScreen(sample(), false, null, false, {}, { null }, {}, null, {}) } }
+    @Test fun plan() = paparazzi.snapshot { Frame { PlanScreen(sample(), {}, null, {}) } }
+    @Test fun progress() {
+        paparazzi.unsafeUpdateConfig(DeviceConfig.PIXEL_6.copy(screenHeight = 4400))
+        val s = sample()
+        paparazzi.snapshot { Frame { ProgressScreen(s, app.drillbook.ui.Focus.session(s.sessions.first().id), {}) } }
+    }
+    @Test fun coachLong() {
+        paparazzi.unsafeUpdateConfig(DeviceConfig.PIXEL_6.copy(screenHeight = 4400))
+        paparazzi.snapshot { Frame { CoachScreen(sample(), false, null, false, {}, { null }, {}, null, {}) } }
+    }
 }

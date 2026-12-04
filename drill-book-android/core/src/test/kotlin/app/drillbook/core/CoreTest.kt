@@ -120,6 +120,21 @@ class CoreTest {
     }
 
     @Test
+    fun reviewsLinkBackToTheirInputsAndPlanChanges() {
+        var s = Engine.logSession(AppState(), Engine.nextDay(AppState())!!, mapOf("bench" to listOf(SetLog(8, 60.0))), 50, now)
+        val id = s.awaitingFeedback.single().sessionId
+        s = Engine.giveFeedback(s, id, "Light", 6, now)
+        s = Engine.logWeight(s, 69.5, now)
+        val u = assertIs<CoachResult.Updated>(PlanUpdater.apply(s, replyFrom(s.plan, { if (it.id == "bench") it.copy(targetKg = 62.5) else it }), s.pendingEventIds, now))
+        val note = u.note
+        assertEquals(note, Engine.reviewFor(u.state, id))
+        assertEquals(note, Engine.reviewFor(u.state, "metric:${now.toLocalDate()}"))
+        assertEquals(listOf(id, "metric:${now.toLocalDate()}"), Engine.inputsOf(u.state, note).map { it.ref })
+        assertEquals(setOf("bench"), Engine.changedExercises(u.state))
+        assertEquals(null, Engine.reviewFor(u.state, "nope"))
+    }
+
+    @Test
     fun storeRoundTrips() {
         val dir = Files.createTempDirectory("db").toFile()
         val store = StateStore(File(dir, "state.json"))

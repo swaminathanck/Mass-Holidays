@@ -40,7 +40,8 @@ object PlanUpdater {
                         sets = e.sets.coerceIn(1, 8),
                         repsMin = repsMin,
                         repsMax = e.repsMax.coerceIn(repsMin, 120),
-                        targetKg = roundToPlate(kg),
+                        // An unchanged weight stays exactly as it was; a new one is rounded to a loadable 0.5 kg.
+                        targetKg = if (before != null && kg == before) kg else roundToPlate(kg),
                         restSec = e.restSec.coerceIn(0, 600),
                         cue = e.cue.trim(),
                     )
@@ -79,5 +80,5 @@ object PlanUpdater {
         return CoachResult.Updated(newState, note)
     }
 
-    private fun roundToPlate(kg: Double): Double = Math.round(kg / 1.25) * 1.25
+    private fun roundToPlate(kg: Double): Double = Math.round(kg * 2) / 2.0
 }

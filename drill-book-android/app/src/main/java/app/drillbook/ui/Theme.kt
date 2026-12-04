@@ -92,22 +92,6 @@ fun DrillTheme(content: @Composable () -> Unit) {
 
 val muted: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
 
-/** Shows a short confirmation in a snackbar. */
-val LocalToast = compositionLocalOf<(String) -> Unit> { {} }
-
-/** A screen's scrolling column; stays above the keyboard. */
-@Composable
-fun Screen(content: LazyListScope.() -> Unit) {
-    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
-        LazyColumn(
-            Modifier.imePadding(),
-            contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            content = content,
-        )
-    }
-}
-
 @Composable
 fun Panel(
     modifier: Modifier = Modifier,

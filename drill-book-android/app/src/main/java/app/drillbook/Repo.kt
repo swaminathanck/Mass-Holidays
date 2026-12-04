@@ -59,6 +59,12 @@ object Repo {
 
     private lateinit var appContext: Context
 
+    /** Set by MainActivity while it is visible. */
+    @Volatile var foreground = false
+
+    /** A link from a notification ("coach/review:…"), consumed by the UI. */
+    val pendingLink = MutableStateFlow<String?>(null)
+
     /** Save the athlete's feedback on a workout; the caller then runs [syncAndCoach] so Claude reviews it. */
     fun giveFeedback(sessionId: String, text: String, effort: Int?) {
         update { Engine.giveFeedback(it, sessionId, text, effort) }
@@ -104,7 +110,8 @@ object Repo {
                     val before = store.load().awaitingFeedback.map { it.sessionId }.toSet()
                     val pulled = health.pull(store.load())
                     _state.value = store.update { pulled }
-                    pulled.awaitingFeedback.filter { it.sessionId !in before }.forEach { Notifier.askForFeedback(appContext, it) }
+                    // In the app the card is on screen already; a notification is for when it's closed.
+                    if (!foreground) pulled.awaitingFeedback.filter { it.sessionId !in before }.forEach { Notifier.askForFeedback(appContext, it) }
                 }.onFailure { _status.value = "Couldn't read Health Connect: ${it.message}" }
 
                 // Workouts left unanswered too long go to the coach without feedback.
@@ -128,6 +135,7 @@ object Repo {
                             )
                         }
                         _status.value = null
+                        if (!foreground) Notifier.planUpdated(appContext, r.note)
                     }
                     is CoachResult.Failed -> _status.value = r.message
                 }

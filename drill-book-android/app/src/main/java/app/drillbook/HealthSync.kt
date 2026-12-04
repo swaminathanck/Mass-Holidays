@@ -87,7 +87,7 @@ class HealthSync(private val context: Context) {
                 c.kg?.let { "weight ${round1(it)} kg" }, c.fat?.let { "body fat ${round1(it)}%" }, c.lean?.let { "lean mass ${round1(it)} kg" },
             ).joinToString(", ")
             val label = if (src == Source.INBODY) "InBody scan" else "Body measurement"
-            s = Engine.addEvent(s, src, if (c.fat != null || c.lean != null) Kind.BODY_COMPOSITION else Kind.WEIGHT, "$label on $d: $parts.", now)
+            s = Engine.addEvent(s, src, if (c.fat != null || c.lean != null) Kind.BODY_COMPOSITION else Kind.WEIGHT, "$label on $d: $parts.", now, ref = "metric:$d")
         }
 
         // Workouts recorded on the watch.
@@ -136,7 +136,7 @@ class HealthSync(private val context: Context) {
             val parts = listOfNotNull(
                 d.sleepMinutes?.let { "sleep ${it / 60} h ${it % 60} m" }, d.restingHr?.let { "resting heart rate $it bpm" }, d.hrvMs?.let { "HRV $it ms" },
             ).joinToString(", ")
-            s = Engine.addEvent(s, Source.SAMSUNG_HEALTH, Kind.RECOVERY, "Recovery for ${d.date}: $parts.", now)
+            s = Engine.addEvent(s, Source.SAMSUNG_HEALTH, Kind.RECOVERY, "Recovery for ${d.date}: $parts.", now, ref = "day:${d.date}")
         }
 
         // Steps change all day, so they update the daily record but never trigger the coach on their own.

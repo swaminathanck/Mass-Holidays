@@ -12,8 +12,8 @@ import java.util.UUID
 object Engine {
     private const val MAX_EVENTS = 300
 
-    fun addEvent(state: AppState, source: String, kind: String, summary: String, now: ZonedDateTime = ZonedDateTime.now()): AppState {
-        val e = InputEvent(UUID.randomUUID().toString(), now.toString(), source, kind, summary)
+    fun addEvent(state: AppState, source: String, kind: String, summary: String, now: ZonedDateTime = ZonedDateTime.now(), ref: String? = null): AppState {
+        val e = InputEvent(UUID.randomUUID().toString(), now.toString(), source, kind, summary, ref)
         return state.copy(
             events = (state.events + e).takeLast(MAX_EVENTS),
             pendingEventIds = state.pendingEventIds + e.id,
@@ -55,7 +55,7 @@ object Engine {
         )
         val parts = listOfNotNull(rpe?.let { "effort $it/10" }, words.takeIf { it.isNotEmpty() }?.let { "\"$it\"" })
         val tail = if (parts.isEmpty()) " Athlete gave no feedback." else " Athlete feedback: ${parts.joinToString(", ")}."
-        return addEvent(s, req.source, req.kind, req.summary + tail, now)
+        return addEvent(s, req.source, req.kind, req.summary + tail, now, ref = sessionId)
     }
 
     fun skipFeedback(state: AppState, sessionId: String, now: ZonedDateTime = ZonedDateTime.now()): AppState =
@@ -73,11 +73,34 @@ object Engine {
             metrics = upsertMetric(state.metrics, BodyMetric(date, weightKg = kg, source = Source.MANUAL)),
             profile = state.profile.copy(weightKg = kg),
         )
-        return addEvent(s, Source.MANUAL, Kind.WEIGHT, "Weighed in at $kg kg.", now)
+        return addEvent(s, Source.MANUAL, Kind.WEIGHT, "Weighed in at $kg kg.", now, ref = "metric:$date")
     }
 
     fun addNote(state: AppState, text: String, now: ZonedDateTime = ZonedDateTime.now()): AppState =
         addEvent(state, Source.MANUAL, Kind.NOTE, "Athlete note: ${text.trim().take(500)}", now)
+
+    /** The coach review that covered this input (a session id, or a "metric:"/"day:" ref), if one has yet. */
+    fun reviewFor(state: AppState, ref: String): CoachNote? {
+        val ids = state.events.filter { it.ref == ref }.map { it.id }.toSet()
+        if (ids.isEmpty()) return null
+        return state.coachNotes.firstOrNull { n -> n.eventIds.any { it in ids } }
+    }
+
+    /** The inputs a review was based on, oldest first. */
+    fun inputsOf(state: AppState, note: CoachNote): List<InputEvent> {
+        val ids = note.eventIds.toSet()
+        return state.events.filter { it.id in ids }
+    }
+
+    /** Exercise ids that are new or whose sets, reps or weight differ from the previous plan. */
+    fun changedExercises(state: AppState): Set<String> {
+        val prev = state.planHistory.lastOrNull() ?: return emptySet()
+        val before = prev.rotation.flatMap { it.exercises }.associateBy { it.id }
+        return state.plan.rotation.flatMap { it.exercises }.filter { e ->
+            val b = before[e.id]
+            b == null || b.sets != e.sets || b.repsMin != e.repsMin || b.repsMax != e.repsMax || b.targetKg != e.targetKg
+        }.map { it.id }.toSet()
+    }
 
     fun undoPlan(state: AppState): AppState {
         val prev = state.planHistory.lastOrNull() ?: return state

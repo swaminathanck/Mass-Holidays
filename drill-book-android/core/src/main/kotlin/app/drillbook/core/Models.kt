@@ -121,6 +121,8 @@ data class InputEvent(
     val kind: String,
     /** One line a person (and Claude) can read. */
     val summary: String,
+    /** What this input is about, so screens can link to it: a session id, or "metric:<date>" / "day:<date>". */
+    val ref: String? = null,
 )
 
 object Source {

@@ -634,7 +634,8 @@ function applyCoach(r) {
       // Cap from what was actually lifted, so repeated reviews can't stack increases.
       const last = lastSets(a.id), lifted = last ? Math.max(...last.map(x => +x.kg || 0)) : 0, before = lifted || prev.kg || 0;
       if (before > 0 && kg > before) { const cap = before + Math.min(5, Math.max(2.5, before * 0.1)); if (kg > cap) { changes.push(`Capped ${e.n} at ${fmtKg(cap)} kg (Claude suggested ${fmtKg(kg)} kg).`); kg = cap; } }
-      o.kg = Math.round(kg / 1.25) * 1.25;
+      // An unchanged weight stays exactly as it was; a new one is rounded to a loadable 0.5 kg.
+      o.kg = kg === before ? kg : Math.round(kg * 2) / 2;
     }
     if (typeof a.why === "string") o.why = a.why.slice(0, 200);
     state.coach.adj[a.id] = o;
