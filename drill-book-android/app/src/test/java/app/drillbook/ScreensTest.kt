@@ -56,7 +56,11 @@ class ScreensTest {
             planHistory = listOf(v1), pendingEventIds = emptyList(),
         )
         val pull = s.plan.rotation[1]
-        s = Engine.logSession(s, pull, mapOf("row" to List(4) { SetLog(10, 60.0) }), 48, now)
+        s = Engine.logSession(s, pull, mapOf("row" to List(4) { SetLog(10, 60.0) }), 48, now.minusHours(3))
+        s = Engine.giveFeedback(s, s.awaitingFeedback.single().sessionId, "Rows strong, grip went at the end", 7, now.minusHours(3))
+        val run = app.drillbook.core.SessionLog("run1", now.toLocalDate().toString(), "watch", "Outdoor run", emptyMap(), 32, avgHr = 151, kcal = 340,
+            source = app.drillbook.core.Source.SAMSUNG_HEALTH, startTime = now.minusMinutes(40).toString(), endTime = now.minusMinutes(8).toString(), distanceM = 5230.0)
+        s = Engine.requestFeedback(s.copy(sessions = s.sessions + run), app.drillbook.core.FeedbackRequest("run1", now.toString(), "Outdoor run", app.drillbook.core.Source.SAMSUNG_HEALTH, app.drillbook.core.Kind.WATCH_WORKOUT, "Watch workout"))
         return s.copy(
             coachNotes = listOf(
                 CoachNote(now.minusDays(2).toString(), "Bench hit 8 reps on all four sets at 60 kg with effort 6, and you said it felt light. That is room to progress.",
@@ -87,7 +91,7 @@ class ScreensTest {
     @Test fun progress() {
         paparazzi.unsafeUpdateConfig(DeviceConfig.PIXEL_6.copy(screenHeight = 4400))
         val s = sample()
-        paparazzi.snapshot { Frame { ProgressScreen(s, app.drillbook.ui.Focus.session(s.sessions.first().id), {}) } }
+        paparazzi.snapshot { Frame { ProgressScreen(s, app.drillbook.ui.Focus.session(s.sessions.first().id), {}, {}, {}) } }
     }
     @Test fun coachLong() {
         paparazzi.unsafeUpdateConfig(DeviceConfig.PIXEL_6.copy(screenHeight = 4400))

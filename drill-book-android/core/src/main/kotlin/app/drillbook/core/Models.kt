@@ -94,6 +94,11 @@ data class SessionLog(
     val feedback: String? = null,
     /** Perceived effort, 1 (very easy) to 10 (maximal). */
     val effort: Int? = null,
+    /** When it started and ended (ISO date-time with zone). Older logs have only [date]. */
+    val startTime: String? = null,
+    val endTime: String? = null,
+    /** Distance covered, from the watch. */
+    val distanceM: Double? = null,
 )
 
 data class BodyMetric(

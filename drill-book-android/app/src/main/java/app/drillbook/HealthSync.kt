@@ -3,7 +3,9 @@ package app.drillbook
 import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
@@ -42,6 +44,7 @@ class HealthSync(private val context: Context) {
         ExerciseSessionRecord::class, HeartRateRecord::class, RestingHeartRateRecord::class,
         HeartRateVariabilityRmssdRecord::class, SleepSessionRecord::class, StepsRecord::class,
         WeightRecord::class, BodyFatRecord::class, LeanBodyMassRecord::class,
+        DistanceRecord::class, ActiveCaloriesBurnedRecord::class,
     ).map { HealthPermission.getReadPermission(it) }.toSet()
 
     val allPermissions: Set<String> = readPermissions + HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
@@ -99,16 +102,27 @@ class HealthSync(private val context: Context) {
                     val minutes = Duration.between(w.startTime, w.endTime).toMinutes().toInt()
                     val avgHr = if (has(HeartRateRecord::class)) averageHr(w.startTime, w.endTime) else null
                     val name = w.title?.takeIf { it.isNotBlank() } ?: exerciseName(w.exerciseType)
+                    val within = TimeRangeFilter.between(w.startTime, w.endTime)
+                    val distance = if (has(DistanceRecord::class)) runCatching {
+                        client.aggregate(AggregateRequest(setOf(DistanceRecord.DISTANCE_TOTAL), within))[DistanceRecord.DISTANCE_TOTAL]?.inMeters
+                    }.getOrNull()?.takeIf { it > 0 } else null
+                    val kcal = if (has(ActiveCaloriesBurnedRecord::class)) runCatching {
+                        client.aggregate(AggregateRequest(setOf(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL), within))[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories?.roundToInt()
+                    }.getOrNull()?.takeIf { it > 0 } else null
                     val log = SessionLog(
                         id = w.metadata.id, date = date(w.startTime).toString(), dayId = "watch", dayName = name,
-                        sets = emptyMap(), minutes = minutes, avgHr = avgHr, source = origin(w),
+                        sets = emptyMap(), minutes = minutes, avgHr = avgHr, kcal = kcal, source = origin(w),
+                        startTime = w.startTime.atZone(zone).toString(), endTime = w.endTime.atZone(zone).toString(), distanceM = distance,
                     )
                     s = s.copy(sessions = (s.sessions + log).sortedBy { it.date })
-                    val hr = avgHr?.let { ", average heart rate $it bpm" } ?: ""
+                    val details = listOfNotNull(
+                        "$minutes min", distance?.let { "%.2f km".format(it / 1000) }, avgHr?.let { "average heart rate $it bpm" }, kcal?.let { "$it active kcal" },
+                    ).joinToString(", ")
+                    val clock = w.startTime.atZone(zone).toLocalTime().withSecond(0).withNano(0)
                     s = Engine.requestFeedback(
                         s, FeedbackRequest(
-                            log.id, now.toString(), "$name, $minutes min", origin(w), Kind.WATCH_WORKOUT,
-                            "Watch workout on ${log.date}: $name, $minutes min$hr.",
+                            log.id, now.toString(), name, origin(w), Kind.WATCH_WORKOUT,
+                            "Watch workout on ${log.date} at $clock: $name, $details.",
                         )
                     )
                 }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -85,6 +86,28 @@ fun TodayScreen(
                 FeedbackCard(state, req, onSend = { t, e -> onFeedback(req.sessionId, t, e) }, onSkip = { onSkipFeedback(req.sessionId) })
             }
         }
+        // What was done today, each linking to its place in the timeline.
+        val awaitingIds = state.awaitingFeedback.map { it.sessionId }.toSet()
+        val doneToday = state.sessions.filter { it.date == today.toString() && it.id !in awaitingIds }
+        if (doneToday.isNotEmpty()) item("done-today") {
+            Panel(title = "Done today") {
+                doneToday.sortedBy { it.startTime ?: "" }.forEach { s ->
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { nav.to(Tab.Progress, Focus.session(s.id)) },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(activityIcon(s), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f)) {
+                            Text(s.dayName + (clock(s.startTime)?.let { " · $it" } ?: ""), style = Type.body)
+                            Text(activityFacts(s), style = Type.caption, color = muted)
+                        }
+                        s.effort?.let { Tag("Effort $it") }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Open", tint = muted)
+                    }
+                }
+            }
+        }
+        item("whats-next") { WhatsNext(state, today, busy, hasApiKey) }
         // Nothing has ever arrived from Health Connect: point at the fix instead of empty charts later.
         if (state.seenRecordIds.isEmpty()) item(key = "connect") {
             Panel(modifier = Modifier.clickable { nav.to(Tab.Connect, Focus.HEALTH) }, title = "Connect your Galaxy Watch and InBody",
@@ -122,10 +145,11 @@ fun TodayScreen(
 @Composable
 private fun NextSession(state: AppState, day: app.drillbook.core.WorkoutDay, advice: String?, onStart: () -> Unit, onSeePlan: () -> Unit) {
     val on = MaterialTheme.colorScheme.onPrimary
-    val trainingToday = LocalDate.now().dayOfWeek.value in state.profile.trainingDays
+    val date = Engine.nextTrainingDate(state)
+    val trainingToday = date == LocalDate.now()
     Panel(container = MaterialTheme.colorScheme.primary) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(if (trainingToday) "Today's session" else "Next session", style = Type.caption, color = on.copy(alpha = 0.8f))
+            Text(if (trainingToday) "Today's session" else "Next session · ${whenLabel(date)}", style = Type.caption, color = on.copy(alpha = 0.8f))
             Text(day.name, style = Type.headline, color = on)
             Text("${day.exercises.size} exercises · ${day.exercises.sumOf { it.sets }} sets · ${day.focus}", style = Type.caption, color = on.copy(alpha = 0.8f))
         }
@@ -146,7 +170,7 @@ private fun NextSession(state: AppState, day: app.drillbook.core.WorkoutDay, adv
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.primary),
         ) {
             Icon(Icons.Filled.PlayArrow, contentDescription = null)
-            Text(if (trainingToday) "Start session" else "Train anyway", style = Type.title, modifier = Modifier.padding(start = 8.dp))
+            Text(if (trainingToday) "Start session" else "Start now instead", style = Type.title, modifier = Modifier.padding(start = 8.dp))
         }
         TextButton(onClick = onSeePlan, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColors(contentColor = on)) { Text("See the whole plan") }
     }
@@ -224,6 +248,64 @@ private fun WeighIn(state: AppState, onLog: (Double) -> Unit, onSeeTrend: () -> 
     }
 }
 
+fun whenLabel(d: LocalDate, today: LocalDate = LocalDate.now()): String = when (d) {
+    today -> "today"
+    today.plusDays(1) -> "tomorrow"
+    else -> d.format(DateTimeFormatter.ofPattern("EEE d MMM"))
+}
+
+/**
+ * The to-do list after (or before) a workout, in order: answer, get reviewed, the next session and
+ * when, then food and recovery for today. Each row links to where it's done.
+ */
+@Composable
+private fun WhatsNext(state: AppState, today: LocalDate, busy: Boolean, hasApiKey: Boolean) {
+    val nav = LocalNav.current
+    val steps = mutableListOf<Triple<String, String?, () -> Unit>>()
+    state.awaitingFeedback.firstOrNull()?.let { r ->
+        steps += Triple("Tell your coach how ${r.title} went", "Effort and a few words, typed or spoken", { nav.to(Tab.Today, Focus.feedback(r.sessionId)) })
+    }
+    val waiting = state.pendingEventIds.size
+    when {
+        busy -> steps += Triple("Your coach is reviewing your latest inputs", null, { nav.to(Tab.Coach) })
+        waiting > 0 && !hasApiKey -> steps += Triple("Review $waiting new input(s) with Claude", "Your plan updates from the reply", { nav.to(Tab.Coach, Focus.ASK) })
+    }
+    Engine.nextDay(state)?.let { d ->
+        val date = Engine.nextTrainingDate(state, today)
+        val advice = state.coachNotes.lastOrNull()?.takeIf { it.nextDayId == d.id }?.nextAdvice
+        steps += Triple("${d.name} ${whenLabel(date, today)}", advice ?: "${d.exercises.size} exercises, about ${d.exercises.sumOf { it.sets } * 3 + 10} min", { nav.to(Tab.Today, Focus.NEXT) })
+    }
+    val n = state.plan.nutrition
+    steps += Triple("Eat %,d–%,d kcal with ${n.proteinG} g protein".format(n.kcalMin, n.kcalMax), "Today's target from your plan", { nav.to(Tab.Plan) })
+    val lastNight = state.dailies.lastOrNull { it.date == today.toString() }?.sleepMinutes
+    val trainedToday = state.sessions.any { it.date == today.toString() }
+    when {
+        lastNight != null && lastNight < 360 -> steps += Triple("You slept ${lastNight / 60} h ${lastNight % 60} min", "Keep today lighter: fewer sets, same weights", { nav.to(Tab.Progress, Focus.RECOVERY) })
+        trainedToday -> steps += Triple("Sleep 7–9 hours tonight", "Recovery is when the session pays off", { nav.to(Tab.Progress, Focus.RECOVERY) })
+    }
+    val lastWeigh = state.metrics.lastOrNull { it.weightKg != null }?.date?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    if (lastWeigh == null || lastWeigh.isBefore(today.minusDays(6))) {
+        steps += Triple("Weigh in", lastWeigh?.let { "Last one was ${java.time.temporal.ChronoUnit.DAYS.between(it, today)} days ago" } ?: "Your coach uses it to pace fat loss", { nav.to(Tab.Today, Focus.WEIGH) })
+    }
+    Panel(title = "What's next") {
+        steps.forEachIndexed { i, (title, sub, go) ->
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = go),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(Modifier.size(28.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
+                    Text("${i + 1}", style = Type.caption, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = Type.body)
+                    sub?.let { Text(it, style = Type.caption, color = muted) }
+                }
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = muted)
+            }
+        }
+    }
+}
+
 private val effortWords = mapOf(1 to "Very easy", 2 to "Easy", 3 to "Easy", 4 to "Moderate", 5 to "Moderate", 6 to "Moderate", 7 to "Hard", 8 to "Hard", 9 to "Very hard", 10 to "All-out")
 
 /**
@@ -239,24 +321,30 @@ private fun FeedbackCard(state: AppState, req: FeedbackRequest, onSend: (String,
     val ok = Extra.current
     val mic = rememberMic("How did ${req.title} go?", onText = { text = appendText(text, it) }, onError = { micError = it })
     val session = state.sessions.firstOrNull { it.id == req.sessionId }
-    val count = state.sessions.size
+    val nav = LocalNav.current
 
     Panel(container = MaterialTheme.colorScheme.surface) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.background(ok.success, CircleShape).padding(8.dp)) { Icon(Icons.Filled.Check, contentDescription = null, tint = ok.onSuccess) }
+        // The activity itself: what, when, from where. Tapping it opens it in the timeline.
+        Row(
+            Modifier.fillMaxWidth().clickable(enabled = session != null) { session?.let { nav.to(Tab.Progress, Focus.session(it.id)) } },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(Modifier.background(ok.success, CircleShape).padding(8.dp)) {
+                Icon(session?.let { activityIcon(it) } ?: Icons.Filled.Check, contentDescription = null, tint = ok.onSuccess)
+            }
             Column(Modifier.weight(1f)) {
                 Text(if (req.source == Source.MANUAL) "${req.title} done" else req.title, style = Type.title)
-                Text(if (req.source == Source.MANUAL) "Session $count logged" else "From your Galaxy Watch", style = Type.caption, color = muted)
+                Text(
+                    listOfNotNull(session?.let { shortDate(it.date) }, session?.let(::timeRange), if (req.source == Source.MANUAL) "logged in Drill Book" else "from your Galaxy Watch").joinToString(" · "),
+                    style = Type.caption, color = muted,
+                )
             }
+            if (session != null) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Open in activity timeline", tint = muted)
         }
-        if (session != null && session.sets.isNotEmpty()) {
-            val sets = session.sets.values.sumOf { it.size }
-            val volume = session.sets.values.flatten().sumOf { it.reps * it.kg }
-            Row {
-                Stat("$sets", "sets", Modifier.weight(1f))
-                Stat(thousands(volume), "kg moved", Modifier.weight(1f))
-                Stat("${session.minutes}", "minutes", Modifier.weight(1f))
-            }
+        if (session != null) {
+            ActivityStats(session)
+            val extra = listOfNotNull(pace(session)?.let { "Pace $it" }, session.kcal?.takeIf { session.sets.isNotEmpty() || session.distanceM != null }?.let { "$it kcal" })
+            if (extra.isNotEmpty()) Text(extra.joinToString(" · "), style = Type.caption, color = muted)
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Text("How hard was it?", style = Type.title)

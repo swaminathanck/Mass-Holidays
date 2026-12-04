@@ -135,6 +135,35 @@ class CoreTest {
     }
 
     @Test
+    fun deletingAndClearingActivitiesKeepsEverythingElse() {
+        val push = Engine.nextDay(AppState())!!
+        var s = Engine.logSession(AppState(), push, mapOf("bench" to listOf(SetLog(8, 60.0))), 50, now)
+        val a = s.sessions.single().id
+        assertEquals(now.minusMinutes(50).toString(), s.sessions.single().startTime)
+        s = Engine.giveFeedback(s, a, "ok", 7, now)
+        s = Engine.logSession(s, Engine.nextDay(s)!!, emptyMap(), 30, now.plusHours(3))
+        s = Engine.logWeight(s, 69.5, now)
+        val one = Engine.deleteSession(s, a)
+        assertEquals(1, one.sessions.size)
+        assertTrue(one.events.none { it.ref == a } && one.pendingEventIds.size == 1)
+        val none = Engine.clearActivityHistory(s)
+        assertTrue(none.sessions.isEmpty() && none.awaitingFeedback.isEmpty())
+        assertEquals(1, none.metrics.size)
+        assertEquals(1, none.pendingEventIds.size, "the weigh-in still waits for the coach")
+        assertEquals(s.plan, none.plan)
+    }
+
+    @Test
+    fun nextTrainingDateSkipsRestDaysAndToday() {
+        // 2026-12-03 is a Thursday; training days are Mon, Tue, Thu, Fri.
+        val thu = now.toLocalDate()
+        assertEquals(thu, Engine.nextTrainingDate(AppState(), thu))
+        val trained = Engine.logSession(AppState(), Engine.nextDay(AppState())!!, emptyMap(), 40, now)
+        assertEquals(thu.plusDays(1), Engine.nextTrainingDate(trained, thu))
+        assertEquals(thu.plusDays(4), Engine.nextTrainingDate(AppState(), thu.plusDays(2)))
+    }
+
+    @Test
     fun storeRoundTrips() {
         val dir = Files.createTempDirectory("db").toFile()
         val store = StateStore(File(dir, "state.json"))

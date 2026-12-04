@@ -23,8 +23,11 @@ object Engine {
     fun nextDay(state: AppState): WorkoutDay? =
         state.plan.rotation.takeIf { it.isNotEmpty() }?.let { it[state.nextIndex % it.size] }
 
-    fun logSession(state: AppState, day: WorkoutDay, sets: Map<String, List<SetLog>>, minutes: Int, now: ZonedDateTime = ZonedDateTime.now()): AppState {
-        val log = SessionLog(UUID.randomUUID().toString(), now.toLocalDate().toString(), day.id, day.name, sets.filterValues { it.isNotEmpty() }, minutes)
+    fun logSession(state: AppState, day: WorkoutDay, sets: Map<String, List<SetLog>>, minutes: Int, now: ZonedDateTime = ZonedDateTime.now(), startedAt: ZonedDateTime = now.minusMinutes(minutes.toLong())): AppState {
+        val log = SessionLog(
+            UUID.randomUUID().toString(), startedAt.toLocalDate().toString(), day.id, day.name, sets.filterValues { it.isNotEmpty() }, minutes,
+            startTime = startedAt.toString(), endTime = now.toString(),
+        )
         val summary = buildString {
             append("Finished ${day.name} in $minutes min. ")
             append(day.exercises.joinToString("; ") { ex ->
@@ -78,6 +81,32 @@ object Engine {
 
     fun addNote(state: AppState, text: String, now: ZonedDateTime = ZonedDateTime.now()): AppState =
         addEvent(state, Source.MANUAL, Kind.NOTE, "Athlete note: ${text.trim().take(500)}", now)
+
+    /**
+     * Removes one workout: its log, any feedback request, and its input if the coach hasn't reviewed it yet.
+     * A watch workout stays in seenRecordIds, so the next sync doesn't bring it back.
+     */
+    fun deleteSession(state: AppState, sessionId: String): AppState {
+        val gone = state.events.filter { it.ref == sessionId }.map { it.id }.toSet()
+        return state.copy(
+            sessions = state.sessions.filterNot { it.id == sessionId },
+            awaitingFeedback = state.awaitingFeedback.filterNot { it.sessionId == sessionId },
+            events = state.events.filterNot { it.id in gone },
+            pendingEventIds = state.pendingEventIds - gone,
+        )
+    }
+
+    /** Clears every workout (logged and watch). Plan, weigh-ins, recovery and coach reviews are kept. */
+    fun clearActivityHistory(state: AppState): AppState =
+        state.sessions.fold(state) { s, log -> deleteSession(s, log.id) }
+
+    /** The next date to train: today if it's a training day and nothing is logged yet, otherwise the next training day. */
+    fun nextTrainingDate(state: AppState, today: LocalDate = LocalDate.now()): LocalDate {
+        val days = state.profile.trainingDays.toSet().ifEmpty { (1..7).toSet() }
+        val trainedToday = state.sessions.any { it.date == today.toString() && it.source == Source.MANUAL }
+        val from = if (trainedToday) today.plusDays(1) else today
+        return (0L..7L).map { from.plusDays(it) }.first { it.dayOfWeek.value in days }
+    }
 
     /** The coach review that covered this input (a session id, or a "metric:"/"day:" ref), if one has yet. */
     fun reviewFor(state: AppState, ref: String): CoachNote? {

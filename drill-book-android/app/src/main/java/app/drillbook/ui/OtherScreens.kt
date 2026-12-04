@@ -24,6 +24,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -33,6 +36,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,6 +48,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import app.drillbook.HealthSync
 import app.drillbook.core.AppState
@@ -138,23 +145,42 @@ fun PlanScreen(state: AppState, onUndo: () -> Unit, focus: String?, onFocused: (
 }
 
 @Composable
-fun ProgressScreen(state: AppState, focus: String?, onFocused: () -> Unit) {
+fun ProgressScreen(state: AppState, focus: String?, onFocused: () -> Unit, onDelete: (String) -> Unit, onClearAll: () -> Unit) {
     val nav = LocalNav.current
     val today = LocalDate.now()
     val sessionsMonth = state.sessions.count { it.date.startsWith(today.toString().take(7)) }
     val weights = state.metrics.filter { it.weightKg != null }
+    // Three views; a link picks the one that holds its target.
+    val views = listOf("Activity", "Body", "Recovery")
+    var view by rememberSaveable { mutableStateOf(0) }
+    val linked = when {
+        focus == null -> null
+        focus == Focus.BODY -> 1
+        focus == Focus.RECOVERY -> 2
+        else -> 0
+    }
+    LaunchedEffect(linked) { linked?.let { view = it } }
+    val shown = linked ?: view
     Screen(focus, onFocused) {
         item { Text("Progress", style = Type.headline) }
         item {
             Panel {
                 Row {
-                    Stat("${state.sessions.size}", "sessions", Modifier.weight(1f))
+                    Stat("${state.sessions.size}", "workouts", Modifier.weight(1f))
                     Stat("$sessionsMonth", "this month", Modifier.weight(1f))
                     Stat("${Engine.weekStreak(state)}", "week streak", Modifier.weight(1f))
                 }
             }
         }
-        item(Focus.BODY) {
+        item("views") {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                views.forEachIndexed { i, label ->
+                    SegmentedButton(selected = shown == i, onClick = { view = i }, shape = SegmentedButtonDefaults.itemShape(i, views.size)) { Text(label) }
+                }
+            }
+        }
+        if (shown == 0) activityTimeline(state, focus, onDelete, onClearAll)
+        if (shown == 1) item(Focus.BODY) {
             val latest = weights.lastOrNull()
             val first = weights.firstOrNull { runCatching { !LocalDate.parse(it.date).isBefore(today.minusDays(30)) }.getOrDefault(false) }
             Panel(title = "Body") {
@@ -189,7 +215,7 @@ fun ProgressScreen(state: AppState, focus: String?, onFocused: () -> Unit) {
                 }
             }
         }
-        item(Focus.RECOVERY) {
+        if (shown == 2) item(Focus.RECOVERY) {
             Panel(title = "Recovery") {
                 val d = state.dailies.takeLast(7).reversed()
                 if (d.isEmpty()) {
@@ -207,55 +233,6 @@ fun ProgressScreen(state: AppState, focus: String?, onFocused: () -> Unit) {
                     }
                 }
             }
-        }
-        item(Focus.SESSIONS) { Text("Sessions", style = Type.title, modifier = Modifier.padding(top = 8.dp)) }
-        val sessions = state.sessions.takeLast(20).reversed()
-        if (sessions.isEmpty()) item("no-sessions") {
-            Panel {
-                Text("Your logged and watch-recorded workouts show up here.", style = Type.body, color = muted)
-                LinkRow("Start your next session") { nav.to(Tab.Today, Focus.NEXT) }
-            }
-        }
-        sessions.forEach { s -> item(Focus.session(s.id)) { SessionRow(state, s, expanded = focus == Focus.session(s.id)) } }
-    }
-}
-
-/** A workout with what was done, how it felt, and the review that covered it. */
-@Composable
-private fun SessionRow(state: AppState, s: SessionLog, expanded: Boolean) {
-    val nav = LocalNav.current
-    var open by rememberSaveable(s.id, expanded) { mutableStateOf(expanded) }
-    val awaiting = state.awaitingFeedback.any { it.sessionId == s.id }
-    val review = Engine.reviewFor(state, s.id)
-    val names = state.plan.rotation.flatMap { it.exercises }.associate { it.id to it.name }
-    Panel(
-        modifier = Modifier.animateContentSize().clickable { open = !open },
-        title = s.dayName,
-        trailing = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                when {
-                    awaiting -> Tag("Needs feedback", Extra.current.warning, MaterialTheme.colorScheme.surfaceContainer)
-                    s.effort != null -> Tag("Effort ${s.effort}")
-                }
-                Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = if (open) "Collapse" else "Expand", tint = muted)
-            }
-        },
-    ) {
-        Text("${shortDate(s.date)} · ${s.minutes} min" + (s.avgHr?.let { h -> " · $h bpm" } ?: "") + " · ${sourceName(s.source)}", style = Type.caption, color = muted)
-        s.feedback?.takeIf { it.isNotBlank() }?.let { Text("“$it”", style = Type.body) }
-        if (open) {
-            s.sets.forEach { (id, sets) ->
-                Row {
-                    Text(names[id] ?: id, style = Type.body, modifier = Modifier.weight(1f))
-                    Text(sets.joinToString("  ") { "${it.reps}×${kg(it.kg)}" }, style = Type.caption, color = muted)
-                }
-            }
-            if (s.sets.isEmpty() && s.source != Source.MANUAL) Text("Recorded by your watch: no sets logged.", style = Type.caption, color = muted)
-        }
-        when {
-            awaiting -> Button(onClick = { nav.to(Tab.Today, Focus.feedback(s.id)) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Say how it went") }
-            review != null -> LinkRow("Coach's review, ${shortDate(review.at)}") { nav.to(Tab.Coach, Focus.review(review.at)) }
-            state.events.any { it.ref == s.id && it.id in state.pendingEventIds } -> LinkRow("Waiting for a review") { nav.to(Tab.Coach, Focus.ASK) }
         }
     }
 }
@@ -275,8 +252,19 @@ fun ConnectScreen(
     val nav = LocalNav.current
     val context = LocalContext.current
     var granted by remember { mutableStateOf<Set<String>?>(null) }
-    val launcher = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted = it; onSync() }
-    LaunchedEffect(Unit) { granted = runCatching { health.granted() }.getOrDefault(emptySet()) }
+    // Health Connect stops showing its request after two refusals; then only its own settings can change them.
+    var askedOnce by rememberSaveable { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted = it; askedOnce = true; onSync() }
+    val scope = rememberCoroutineScope()
+    // Re-read on every return to the screen, e.g. after changing permissions in Health Connect.
+    LifecycleResumeEffect(Unit) {
+        val job = scope.launch {
+            val before = granted
+            granted = runCatching { health.granted() }.getOrDefault(emptySet())
+            if (before != null && granted != before) onSync()
+        }
+        onPauseOrDispose { job.cancel() }
+    }
     var key by remember { mutableStateOf(apiKey) }
     var showKey by remember { mutableStateOf(false) }
     val ok = Extra.current
@@ -296,9 +284,20 @@ fun ConnectScreen(
                     Text("Health Connect is built into Android 14 and later. On older phones, install it from the Play Store.", style = Type.body, color = muted)
                     Button(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.apps.healthdata"))) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Get Health Connect") }
                 } else {
-                    Text(if (connected) "Drill Book reads your watch and InBody data every hour." else "Allow Drill Book to read workouts, heart rate, sleep and body measurements.", style = Type.body, color = muted)
-                    if (connected) OutlinedButton(onClick = { launcher.launch(health.allPermissions) }, modifier = Modifier.fillMaxWidth()) { Text("Review permissions") }
-                    else Button(onClick = { launcher.launch(health.allPermissions) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Allow access") }
+                    val missing = health.readPermissions.size - (granted?.count { it in health.readPermissions } ?: 0)
+                    Text(
+                        when {
+                            connected -> "Drill Book reads your watch and InBody data every hour."
+                            askedOnce && missing > 0 -> "$missing permission(s) are still off. Turn them on in Health Connect: App permissions › Drill Book › Allow all."
+                            else -> "Allow Drill Book to read workouts, distance, calories, heart rate, sleep and body measurements."
+                        },
+                        style = Type.body, color = muted,
+                    )
+                    if (!connected && !askedOnce) Button(onClick = { launcher.launch(health.allPermissions) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Allow access") }
+                    // Review always opens Health Connect itself: the request screen shows nothing once everything is granted.
+                    OutlinedButton(onClick = { openHealthConnect(context) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Text(if (connected) "Review permissions" else "Open Health Connect settings")
+                    }
                 }
             }
         }
@@ -346,6 +345,19 @@ fun ConnectScreen(
                 status?.let { Text(it, style = Type.caption, color = muted) }
             }
         }
+    }
+}
+
+/** Health Connect's own screen for this app's permissions and data, with fallbacks for older setups. */
+fun openHealthConnect(context: android.content.Context) {
+    val tries = listOf(
+        { HealthConnectClient.getHealthConnectManageDataIntent(context) },
+        { Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS) },
+        { Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)) },
+    )
+    for (make in tries) {
+        val ok = runCatching { context.startActivity(make().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+        if (ok) return
     }
 }
 

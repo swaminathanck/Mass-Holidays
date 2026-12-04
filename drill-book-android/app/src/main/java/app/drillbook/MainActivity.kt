@@ -208,7 +208,20 @@ private fun App() {
                         onReviewNow = review,
                         focus = focus, onFocused = onFocused,
                     )
-                    Tab.Progress -> ProgressScreen(state, focus, onFocused)
+                    Tab.Progress -> ProgressScreen(
+                        state, focus, onFocused,
+                        onDelete = { id ->
+                            val before = Repo.state.value
+                            val name = before.sessions.firstOrNull { it.id == id }?.dayName ?: "activity"
+                            Repo.update { Engine.deleteSession(it, id) }
+                            nav.say("Deleted $name", "Undo") { Repo.update { before } }
+                        },
+                        onClearAll = {
+                            val before = Repo.state.value
+                            Repo.update { Engine.clearActivityHistory(it) }
+                            nav.say("Cleared ${before.sessions.size} workouts", "Undo") { Repo.update { before } }
+                        },
+                    )
                     Tab.Connect -> ConnectScreen(
                         state, Repo.health(), Repo.apiKey, busy, status,
                         onSaveKey = { k ->
