@@ -105,6 +105,21 @@ class CoreTest {
     }
 
     @Test
+    fun chatCoachPromptAndPastedReplyUpdatePlan() {
+        val s = Engine.addNote(AppState(), "Knee fine again", now)
+        val prompt = ChatCoach.prompt(s, now)
+        assertTrue(prompt.contains("Knee fine again") && prompt.contains("```json") && prompt.contains("\"reps_min\""))
+
+        val json = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper()
+            .writeValueAsString(replyFrom(s.plan, { if (it.id == "bench") it.copy(targetKg = 62.5) else it }))
+        val pasted = "Good week. Bench goes up.\n\n```json\n$json\n```\nKeep going."
+        val u = assertIs<CoachResult.Updated>(ChatCoach.apply(s, pasted, now))
+        assertEquals(62.5, u.state.plan.rotation[0].exercises.first { it.id == "bench" }.targetKg)
+        assertTrue(u.state.pendingEventIds.isEmpty())
+        assertIs<CoachResult.Failed>(ChatCoach.apply(s, "Sounds good, keep training.", now))
+    }
+
+    @Test
     fun storeRoundTrips() {
         val dir = Files.createTempDirectory("db").toFile()
         val store = StateStore(File(dir, "state.json"))

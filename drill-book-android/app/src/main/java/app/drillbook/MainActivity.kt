@@ -2,6 +2,8 @@ package app.drillbook
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -55,6 +57,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -63,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.health.connect.client.PermissionController
 import app.drillbook.core.AppState
+import app.drillbook.core.ChatCoach
 import app.drillbook.core.ContextBuilder
 import app.drillbook.core.Engine
 import app.drillbook.core.FeedbackRequest
@@ -205,8 +209,55 @@ private fun TodayScreen(state: AppState, status: String?, busy: Boolean, refresh
             }
         }
         item { QuickInputs(refresh) }
+        item { AskClaude(state) }
     }
 }
+
+/**
+ * Coaching through the athlete's own Claude plan (Pro), no API key: copy a ready-made message
+ * into a Claude chat, then paste Claude's reply back so the plan updates.
+ */
+@Composable
+private fun AskClaude(state: AppState) {
+    val context = LocalContext.current
+    var reply by rememberSaveable { mutableStateOf("") }
+    var result by remember { mutableStateOf<String?>(null) }
+    val waiting = state.pendingEventIds.size
+    Section("Ask Claude (your Claude plan)") {
+        Text(
+            if (Repo.hasApiKey) "The API mentor reviews automatically. You can also ask Claude in your own chat for a second opinion."
+            else "Uses your Claude subscription, no API key. $waiting new input(s) since the last review.",
+            color = Muted, fontSize = 13.sp,
+        )
+        Button(onClick = {
+            val text = ChatCoach.prompt(state)
+            val clip = context.getSystemService(ClipboardManager::class.java)
+            clip.setPrimaryClip(ClipData.newPlainText("Drill Book review", text))
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text).setPackage(CLAUDE_APP)
+            try {
+                context.startActivity(send)
+                result = "Sent to the Claude app. Send the message, then copy Claude's whole reply."
+            } catch (e: ActivityNotFoundException) {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://claude.ai/new")))
+                result = "Copied. Paste it into the new Claude chat, send it, then copy Claude's whole reply."
+            }
+        }, modifier = Modifier.fillMaxWidth()) { Text("1. Send my data to Claude") }
+        OutlinedTextField(reply, { reply = it }, label = { Text("2. Paste Claude's reply here") }, minLines = 3, maxLines = 8, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                context.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(context)?.let { reply = it.toString() }
+            }) { Text("Paste") }
+            Button(onClick = {
+                val error = Repo.applyChatReply(reply)
+                result = error ?: "Plan updated from Claude's reply. See the Plan tab for the changes."
+                if (error == null) reply = ""
+            }, enabled = reply.isNotBlank(), modifier = Modifier.weight(1f)) { Text("3. Update my plan") }
+        }
+        result?.let { Text(it, fontSize = 13.sp, color = Muted) }
+    }
+}
+
+private const val CLAUDE_APP = "com.anthropic.claude"
 
 @Composable
 private fun QuickInputs(refresh: () -> Unit) {
@@ -430,8 +481,8 @@ private fun ConnectScreen(state: AppState, status: String?, busy: Boolean, refre
             }
         }
         item {
-            Section("Claude coach") {
-                Text("Your plan is reviewed by Claude every time new data arrives. The API key stays encrypted on this phone.", color = Muted, fontSize = 13.sp)
+            Section("Claude API mentor (optional)") {
+                Text("Optional extra on top of Ask Claude: with an API key, Claude reviews every new input automatically, even in the background. API use is billed separately from a Claude Pro plan. The key stays encrypted on this phone.", color = Muted, fontSize = 13.sp)
                 OutlinedTextField(key, { key = it }, label = { Text("Anthropic API key") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

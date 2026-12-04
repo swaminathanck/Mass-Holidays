@@ -12,6 +12,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.drillbook.core.AppState
+import app.drillbook.core.ChatCoach
 import app.drillbook.core.ClaudeCoach
 import app.drillbook.core.CoachResult
 import app.drillbook.core.Engine
@@ -71,6 +72,20 @@ object Repo {
 
     fun health(): HealthSync = health
 
+    val hasApiKey: Boolean get() = apiKey.isNotBlank()
+
+    /** Apply a reply pasted from the athlete's Claude chat. Returns an error message, or null when the plan was updated. */
+    fun applyChatReply(text: String): String? {
+        var error: String? = null
+        update { s ->
+            when (val r = ChatCoach.apply(s, text)) {
+                is CoachResult.Updated -> r.state
+                is CoachResult.Failed -> { error = r.message; s }
+            }
+        }
+        return error
+    }
+
     var apiKey: String
         get() = secure.getString("anthropic_api_key", "") ?: ""
         set(value) { secure.edit().putString("anthropic_api_key", value.trim()).apply(); coach = null }
@@ -97,7 +112,8 @@ object Repo {
                 val current = store.load()
                 if (current.pendingEventIds.isEmpty()) return@withContext
                 val key = apiKey
-                if (key.isBlank()) { _status.value = "Add your Claude API key in Connect to get plan updates."; return@withContext }
+                // No key: the athlete reviews through their own Claude chat ("Ask Claude" on Today).
+                if (key.isBlank()) { _status.value = null; return@withContext }
 
                 _status.value = "Claude is analysing ${current.pendingEventIds.size} new input(s)…"
                 val c = coach?.takeIf { it.first == key }?.second ?: ClaudeCoach(key).also { coach = key to it }
