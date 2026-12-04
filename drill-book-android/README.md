@@ -26,6 +26,11 @@ and uses Claude to review every new input and update your workout plan.
 Model: `claude-opus-5-5` at high effort, with server-side refusal fallbacks enabled. The coaching rules (progression,
 recovery, fat-loss pacing, injuries, deloads, how to read your feedback) are in `ClaudeCoach.SYSTEM_PROMPT`.
 
+## Two ways to get Claude's coaching
+
+- **Ask Claude (uses your Claude Pro plan, no API key).** On Today, tap **Send my data to Claude**. This opens the Claude app, or claude.ai with the message copied, carrying your rules, new inputs and history. Send it, copy Claude's whole reply, then come back and tap **Paste** and **Update my plan**. The app reads the JSON plan in the reply and applies it with the same safety checks.
+- **Claude API mentor (optional).** Add an API key in Connect and Claude also reviews every new input automatically, even in the background. API use is billed separately from a Pro plan.
+
 ## Project layout
 
 | Module | What's in it |

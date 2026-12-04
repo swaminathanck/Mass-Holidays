@@ -75,6 +75,16 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: v
 .field input { border: 0; background: transparent; width: 100%; padding: 9px 0; font-family: var(--f-mono); font-size: 15px; min-width: 0; }
 .field input:focus { outline: none; }
 .field:focus-within { border-color: var(--olive); }
+.effort { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; }
+.effort button { border: 1px solid var(--line); background: var(--bg); border-radius: 6px; padding: 8px 0; font-family: var(--f-mono); font-size: 13px; color: var(--ink); min-width: 0; }
+.effort button.on { background: var(--olive); border-color: var(--olive); color: var(--surface); }
+textarea.input { width: 100%; min-height: 84px; resize: vertical; font: inherit; }
+.mic { display: inline-flex; align-items: center; gap: 6px; }
+.mic svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; }
+.mic.live { color: var(--signal); border-color: var(--signal); }
+.coach { border-left: 4px solid var(--olive); }
+.coach .mot { font-weight: 600; font-size: 16px; }
+.changes { margin: 0; padding-left: 18px; font-size: 13.5px; }
 .field small { color: var(--muted); font-size: 11px; }
 .tick { height: 40px; border-radius: 8px; border: 1.5px solid var(--line); background: transparent; font-size: 18px; color: var(--muted); }
 .tick.on { background: var(--ok); border-color: var(--ok); color: var(--surface); }
@@ -204,7 +214,7 @@ const BADGES = [
 ];
 
 /* ---------- state ---------- */
-const DEFAULT = () => ({ v: 1, profile: { weight: 70, goalWeight: 66, level: "advanced", days: [1, 2, 4, 5], rest: 1, bfNow: "14–18%", bfGoal: "6–14%" }, logs: [], weights: [], draft: null, created: Date.now() });
+const DEFAULT = () => ({ v: 1, profile: { weight: 70, goalWeight: 66, level: "advanced", days: [1, 2, 4, 5], rest: 1, bfNow: "14–18%", bfGoal: "6–14%" }, logs: [], weights: [], checkins: [], queue: [], coach: { notes: [], adj: {} }, draft: null, created: Date.now() });
 let state = DEFAULT();
 let tab = "today";
 let docRef = null;
@@ -257,7 +267,10 @@ function exFor(id, idx) {
   let sets = e.s, name = e.n;
   if (lv === "beginner") { sets = Math.max(2, e.s - 1); if (e.alt) name = e.alt; }
   else if (lv === "intermediate" && idx > 0) sets = Math.max(2, e.s - 1);
-  return { ...e, id, n: name, s: sets };
+  const a = (state.coach && state.coach.adj[id]) || null;
+  if (a) { sets = a.s || sets; }
+  const r = a && Array.isArray(e.r) && a.lo ? [a.lo, a.hi] : e.r;
+  return { ...e, id, n: name, s: sets, r, cue: (a && a.cue) || e.cue };
 }
 function targetText(e) {
   if (Array.isArray(e.r)) return `${e.s} × ${e.r[0]}–${e.r[1]}${e.unit || ""}`;
@@ -270,6 +283,8 @@ function lastSets(id) {
 }
 function suggest(id) {
   const e = EX[id], last = lastSets(id);
+  const a = state.coach && state.coach.adj[id];
+  if (a && e.load && a.kg > 0) return { kg: a.kg, up: last ? a.kg > Math.max(...last.map(s => +s.kg || 0)) : false, note: `Coach target: ${fmtKg(a.kg)} kg.${a.why ? " " + a.why : ""}` };
   if (!last) {
     if (!e.load) return { kg: "", note: "First time: stop each set with 1–2 good reps left." };
     return { kg: "", note: "First time: pick a weight you can move with 2 reps left in the tank." };
@@ -361,7 +376,8 @@ function vWeek() {
 function vToday() {
   const b = briefing(), st = weekStats();
   const tk = key(today());
-  let h = `<section class="card brief" aria-live="polite"><div class="tag">${esc(b.tag)}</div><div class="msg">${esc(b.msg)}</div><div class="quote">${esc(b.quote)}</div></section>`;
+  let h = vFeedback() + vCoach();
+  h += `<section class="card brief" aria-live="polite"><div class="tag">${esc(b.tag)}</div><div class="msg">${esc(b.msg)}</div><div class="quote">${esc(b.quote)}</div></section>`;
   h += `<section class="card"><div class="row between"><h3>This week</h3><span class="mono small">${st.thisWeek}/${st.target} sessions · ${st.streak}-week streak</span></div>${vWeek()}
     <div class="progressbar" role="progressbar" aria-valuemin="0" aria-valuemax="${st.target}" aria-valuenow="${st.thisWeek}"><i style="width:${Math.min(100, st.thisWeek / st.target * 100)}%"></i></div></section>`;
 
@@ -374,7 +390,7 @@ function vToday() {
     h += `<section class="card"><div class="row between"><h2>${esc(WO[l.w].n)} done</h2><span class="chip">Session ${state.logs.indexOf(l) + 1}</span></div>
       <div class="stats"><div class="stat"><b>${setsCount(l)}</b><span>sets</span></div><div class="stat"><b>${fmtKg(volume(l))}</b><span>kg moved</span></div><div class="stat"><b>${l.min || "–"}</b><span>minutes</span></div></div>
       <p class="small muted" style="margin:0">Next up: <b>${esc(w.n)}</b>${nextTrainDay() ? " on " + DOW[nextTrainDay().getDay()] : ""}.</p></section>`;
-    return h;
+    return h + vCheckin();
   }
   const sched = isTrainDay(today());
   h += `<section class="card"><div class="row between"><h3>${sched ? "Today's session" : "Next session"}</h3><span class="chip">Session ${num}</span></div>
@@ -382,7 +398,7 @@ function vToday() {
     <div class="list">${w.ex.map((id, i) => { const e = exFor(id, i); return `<div class="li"><span>${esc(e.n)}</span><span class="mono muted">${esc(targetText(e))}</span></div>`; }).join("")}</div>
     <button class="btn primary block" data-act="start">${sched ? "Start session" : "Train anyway"}</button>
     ${sched ? "" : `<p class="small muted" style="margin:0">Scheduled for ${nextTrainDay() ? DOW[nextTrainDay().getDay()] : "your next training day"}.</p>`}</section>`;
-  return h;
+  return h + vCheckin();
 }
 function vSession() {
   const dr = state.draft, w = WO[dr.w];
@@ -494,10 +510,178 @@ function vSetup() {
     <button class="btn danger" data-act="reset">Erase all sessions and weigh-ins</button><div id="resetSlot"></div></section>`;
 }
 
+/* ---------- feedback, check-ins and the Claude coach ---------- */
+const MIC = '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
+let sample = null, dict = null, dictTarget = null, coachBusy = false, coachMsg = "";
+const FB_WAIT = 12 * 3600e3;
+const fbDraft = { text: "", effort: null };
+const ciDraft = { kg: "", bf: "", sleep: "", note: "" };
+
+function awaitingLog() { return state.logs.slice().reverse().find(l => l.awaiting) || null; }
+function micBtn(target) {
+  if (!dict) return "";
+  const live = dictTarget === target;
+  return `<button class="btn mic${live ? " live" : ""}" data-act="mic" data-target="${target}" aria-pressed="${live}">${MIC}${live ? "Listening… tap to stop" : "Speak"}</button>`;
+}
+function vFeedback() {
+  const l = awaitingLog(); if (!l) return "";
+  return `<section class="card"><h2>How did ${esc(WO[l.w].n)} go?</h2>
+    <p class="small muted" style="margin:0">Your coach reads this before changing the plan. Say what felt easy, hard, painful or boring.</p>
+    <div class="small">Effort: 1 easy, 10 all-out</div>
+    <div class="effort" role="group" aria-label="Effort from 1 to 10">${Array.from({ length: 10 }, (_, i) => `<button data-act="effort" data-n="${i + 1}" class="${fbDraft.effort === i + 1 ? "on" : ""}" aria-pressed="${fbDraft.effort === i + 1}">${i + 1}</button>`).join("")}</div>
+    <textarea class="input" id="fbText" placeholder="e.g. Bench felt light, shoulder a bit tight on dips" aria-label="How it felt">${esc(fbDraft.text)}</textarea>
+    <div class="row">${micBtn("fbText")}<button class="btn primary" data-act="fbSend" style="flex:1">Send to coach</button><button class="btn ghost" data-act="fbSkip">Skip</button></div></section>`;
+}
+function vCheckin() {
+  return `<section class="card"><h3>Tell your coach</h3>
+    <p class="small muted" style="margin:0">From your Galaxy Watch or InBody, or anything else: sleep, a sore joint, a busy week.</p>
+    <div class="grid2"><label class="lbl">Weight (kg)<input class="input" id="ciKg" inputmode="decimal" value="${esc(ciDraft.kg)}"></label>
+    <label class="lbl">Body fat %<input class="input" id="ciBf" inputmode="decimal" value="${esc(ciDraft.bf)}"></label>
+    <label class="lbl">Sleep last night (h)<input class="input" id="ciSleep" inputmode="decimal" value="${esc(ciDraft.sleep)}"></label></div>
+    <textarea class="input" id="ciNote" placeholder="Note, e.g. left knee sore, gym closed Friday" aria-label="Note for your coach">${esc(ciDraft.note)}</textarea>
+    <div class="row">${micBtn("ciNote")}<button class="btn" data-act="ciSend" style="flex:1">Send to coach</button></div></section>`;
+}
+function vCoach() {
+  const n = state.coach.notes[state.coach.notes.length - 1];
+  const q = state.queue.length;
+  let h = `<section class="card coach" aria-live="polite"><div class="row between"><h3>Claude coach</h3>${q ? `<span class="chip">${q} new</span>` : ""}</div>`;
+  if (!sample) {
+    h += `<p class="small muted" style="margin:0">Open this page in claude.ai, signed in, to have Claude review your training on your own Claude plan. Until then the built-in progression rules set your targets.</p>`;
+    return h + "</section>";
+  }
+  if (coachBusy) h += `<p class="small muted" style="margin:0">Claude is reviewing ${q} new input(s)…</p><div class="progressbar"><i style="width:40%"></i></div>`;
+  else if (coachMsg) h += `<p class="small" style="margin:0;color:var(--warn)">${esc(coachMsg)}</p>`;
+  if (n) {
+    h += `<div class="mot">${esc(n.motivation)}</div><p class="small muted" style="margin:0">${esc(n.analysis)}</p>`;
+    if (n.advice) h += `<p class="small" style="margin:0"><b>Next session:</b> ${esc(n.advice)}</p>`;
+    if (n.changes.length) h += `<ul class="changes">${n.changes.map(c => `<li>${esc(c)}</li>`).join("")}</ul>`;
+  } else if (!coachBusy) h += `<p class="small muted" style="margin:0">Finish a session and say how it went, or send a check-in. Claude reviews it and adjusts your plan.</p>`;
+  if (q && !coachBusy) h += `<button class="btn" data-act="coachRun">Review now</button>`;
+  return h + "</section>";
+}
+function giveFeedback(skip) {
+  const l = awaitingLog(); if (!l) return;
+  const text = skip ? "" : fbDraft.text.trim().slice(0, 1500), effort = skip ? null : fbDraft.effort;
+  if (!skip && !text && !effort) { $("#fbText").focus(); return; }
+  delete l.awaiting; delete l.at;
+  if (text) l.fb = text; if (effort) l.effort = effort;
+  const sets = Object.entries(l.sets).map(([id, ss]) => `${EX[id].n} ${ss.map(x => x.r + (x.kg ? "x" + x.kg + "kg" : "")).join(", ")}`).join("; ");
+  state.queue.push(`Session ${l.d}: ${WO[l.w].n}, ${l.min} min. ${sets}. ` + (skip ? "Athlete gave no feedback." : `Athlete feedback: ${effort ? "effort " + effort + "/10, " : ""}"${text}".`));
+  fbDraft.text = ""; fbDraft.effort = null;
+  stopDictation(); save(); render(); runCoach();
+}
+function sendCheckin() {
+  const kg = parseFloat(ciDraft.kg.replace(",", ".")), bf = parseFloat(ciDraft.bf.replace(",", ".")), sl = parseFloat(ciDraft.sleep.replace(",", "."));
+  const note = ciDraft.note.trim().slice(0, 1500);
+  const c = { d: key(today()) };
+  if (kg > 25 && kg < 300) { c.kg = kg; state.weights = state.weights.filter(w => w.d !== c.d); state.weights.push({ d: c.d, kg }); state.weights.sort((a, b) => a.d < b.d ? -1 : 1); state.profile.weight = kg; }
+  if (bf > 2 && bf < 60) c.bf = bf;
+  if (sl > 0 && sl < 16) c.sleep = sl;
+  if (note) c.note = note;
+  if (Object.keys(c).length === 1) { $("#ciNote").focus(); return; }
+  state.checkins.push(c); state.checkins = state.checkins.slice(-60);
+  const parts = [c.kg && `weight ${c.kg} kg`, c.bf && `body fat ${c.bf}%`, c.sleep && `slept ${c.sleep} h`, c.note && `note: "${c.note}"`].filter(Boolean);
+  state.queue.push(`Check-in ${c.d}: ${parts.join(", ")}.`);
+  Object.assign(ciDraft, { kg: "", bf: "", sleep: "", note: "" });
+  stopDictation(); save(); render(); runCoach();
+}
+function releaseStale() {
+  for (const l of state.logs) if (l.awaiting && Date.now() - (l.at || 0) > FB_WAIT) {
+    delete l.awaiting; delete l.at;
+    state.queue.push(`Session ${l.d}: ${WO[l.w].n}, ${l.min} min. Athlete gave no feedback.`);
+  }
+}
+
+const COACH_RULES = `You are the strength and conditioning coach inside Drill Book. The athlete mixes gym lifting with military-style calisthenics and wants to drop body fat while keeping muscle.
+Rules:
+- Progression: if every set of an exercise reached the top of its rep range at the target weight, raise the weight 2.5 kg (5 kg for squat, deadlift, Romanian deadlift). If reps fell below the bottom of the range two sessions in a row, lower it 5-10%. Bodyweight work: progress reps.
+- Feedback is evidence as strong as the numbers. Effort 6 or less, or "too easy", with all reps done: progress a little faster. Effort 9-10, or exhausted, dizzy, struggled: hold or lower. Pain or discomfort in a joint: swap or reduce what loads that area and say to see a physiotherapist or doctor if it lasts; never diagnose. Boredom: say which exercise you would swap and keep targets sensible. Time pressure: suggest a shorter version. Refer to what they said so they know it was heard. Feedback is often dictated: expect loose grammar.
+- Recovery: under 6 h sleep means cut volume (fewer sets, same weight) next session.
+- Body composition: aim for 0.25-0.5 kg fat loss a week. Never suggest under 1500 kcal.
+- Change only what the evidence supports. Use only exercise ids from the plan.
+Style: calm, direct, numbers first, no emojis, no exclamation marks. You are not a doctor.`;
+
+function coachPrompt() {
+  const sp = split();
+  const plan = sp.map(wid => ({ day: wid, name: WO[wid].n, exercises: WO[wid].ex.map((id, i) => { const e = exFor(id, i); const a = state.coach.adj[id]; return { id, name: e.n, sets: e.s, reps: Array.isArray(e.r) ? e.r : e.r, uses_weight: !!e.load, coach_target_kg: a && a.kg || null }; }) }));
+  const ctx = {
+    today: key(today()), profile: state.profile, rotation_next: nextWorkout(), plan,
+    recent_sessions: state.logs.slice(-12).map(l => ({ date: l.d, day: l.w, minutes: l.min, sets: l.sets, effort_1_10: l.effort || null, athlete_feedback: l.fb || null })),
+    weights: state.weights.slice(-12), checkins: state.checkins.slice(-12),
+    your_last_notes: state.coach.notes.slice(-3).map(n => ({ at: n.at, analysis: n.analysis, changes: n.changes })),
+  };
+  return `${COACH_RULES}
+
+New inputs since your last review:
+${state.queue.map(q => "- " + q).join("\n")}
+
+Athlete context (JSON):
+${JSON.stringify(ctx)}
+
+Reply with only a JSON object, no code fence, in exactly this shape:
+{"analysis": "2-4 sentences using the numbers and their words", "next_session_advice": "how to approach the next session (${WO[nextWorkout()].n})", "motivation": "one or two sentences about something real they did", "changes": ["each change in plain words with the reason; empty if none"], "adjustments": [{"id": "exercise id", "sets": 3, "reps_min": 6, "reps_max": 8, "target_kg": 60, "why": "short reason"}]}
+List in adjustments only exercises whose sets, reps or weight you are changing. Use target_kg 0 for bodyweight exercises and reps_min/reps_max 0 when the exercise has no rep range.`;
+}
+function applyCoach(r) {
+  const changes = Array.isArray(r.changes) ? r.changes.filter(c => typeof c === "string").slice(0, 12) : [];
+  for (const a of Array.isArray(r.adjustments) ? r.adjustments.slice(0, 30) : []) {
+    const e = EX[a && a.id]; if (!e) continue;
+    const prev = state.coach.adj[a.id] || {};
+    const o = { s: Math.min(8, Math.max(1, Math.round(+a.sets || e.s))) };
+    if (Array.isArray(e.r) && +a.reps_min > 0) { o.lo = Math.min(120, Math.max(1, Math.round(+a.reps_min))); o.hi = Math.min(120, Math.max(o.lo, Math.round(+a.reps_max || o.lo))); }
+    if (e.load && +a.target_kg > 0) {
+      let kg = Math.min(400, +a.target_kg);
+      // Cap from what was actually lifted, so repeated reviews can't stack increases.
+      const last = lastSets(a.id), lifted = last ? Math.max(...last.map(x => +x.kg || 0)) : 0, before = lifted || prev.kg || 0;
+      if (before > 0 && kg > before) { const cap = before + Math.min(5, Math.max(2.5, before * 0.1)); if (kg > cap) { changes.push(`Capped ${e.n} at ${fmtKg(cap)} kg (Claude suggested ${fmtKg(kg)} kg).`); kg = cap; } }
+      o.kg = Math.round(kg / 1.25) * 1.25;
+    }
+    if (typeof a.why === "string") o.why = a.why.slice(0, 200);
+    state.coach.adj[a.id] = o;
+  }
+  state.coach.notes.push({ at: new Date().toISOString(), analysis: String(r.analysis || "").slice(0, 1500), advice: String(r.next_session_advice || "").slice(0, 600), motivation: String(r.motivation || "").slice(0, 400), changes });
+  state.coach.notes = state.coach.notes.slice(-30);
+}
+async function runCoach() {
+  if (!sample || coachBusy || !state.queue.length) return;
+  coachBusy = true; coachMsg = ""; render();
+  const reviewed = state.queue.length;
+  try {
+    const r = await sample.json(coachPrompt(), { modelTier: "complex", cache: false });
+    if (!r || typeof r !== "object") throw { code: "invalid_json" };
+    applyCoach(r);
+    state.queue = state.queue.slice(reviewed);
+    save();
+  } catch (e) {
+    const c = e && e.code;
+    if (c === "not_granted") coachMsg = "Claude review is off because access wasn't allowed. Reload the page to be asked again.";
+    else if (c === "rate_limited") coachMsg = "You've hit your Claude usage limit for now. Tap Review now later; your inputs are kept.";
+    else if (c === "refused") coachMsg = "Claude declined to review this. Your plan is unchanged.";
+    else coachMsg = "Claude's review didn't come through. Your inputs are kept; tap Review now to try again.";
+  }
+  coachBusy = false; render();
+}
+
+async function toggleDictation(target) {
+  if (!dict) return;
+  if (dictTarget) { const was = dictTarget; await stopDictation(); if (was === target) return; }
+  dictTarget = target; render();
+  dict.start().catch(e => { dictTarget = null; if (e && e.code === "not_granted") dict = null; render(); });
+}
+async function stopDictation() { if (!dictTarget) return; dictTarget = null; try { await dict.stop(); } catch (e) {} render(); }
+function appendDictated(text) {
+  if (!dictTarget || !text) return;
+  const draft = dictTarget === "fbText" ? fbDraft : ciDraft, f = dictTarget === "fbText" ? "text" : "note";
+  draft[f] = (draft[f] ? draft[f].trimEnd() + " " : "") + text.trim();
+  const el = document.getElementById(dictTarget); if (el) el.value = draft[f];
+}
+
 function render() {
   $("#dateLine").textContent = today().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
   const v = { today: vToday, plan: vPlan, progress: vProgress, setup: vSetup }[tab] || vToday;
+  const act = document.activeElement, fid = act && act.id, pos = act && act.selectionStart;
   $("#view").innerHTML = `<div style="display:flex;flex-direction:column;gap:14px">${v()}</div>`;
+  if (fid && /^(fb|ci)/.test(fid)) { const el = document.getElementById(fid); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (e) {} } }
   document.querySelectorAll("nav.tabs button").forEach(b => b.setAttribute("aria-current", b.dataset.tab === tab ? "page" : "false"));
 }
 
@@ -524,7 +708,7 @@ function finish() {
     });
     if (done.length) out[id] = done;
   });
-  state.logs.push({ d: key(today()), w: dr.w, sets: out, min: Math.max(1, Math.round((Date.now() - dr.t) / 60000)) });
+  state.logs.push({ d: key(today()), w: dr.w, sets: out, min: Math.max(1, Math.round((Date.now() - dr.t) / 60000)), awaiting: true, at: Date.now() });
   state.draft = null; stopTimer();
   save(); render(); window.scrollTo(0, 0);
 }
@@ -549,6 +733,12 @@ document.addEventListener("click", e => {
   if (t.dataset.tab) { tab = t.dataset.tab; try { localStorage.setItem(LS + ".tab", tab); } catch (x) {} render(); window.scrollTo(0, 0); return; }
   const a = t.dataset.act;
   if (a === "start") start();
+  else if (a === "effort") { const n = +t.dataset.n; fbDraft.effort = fbDraft.effort === n ? null : n; render(); }
+  else if (a === "fbSend") giveFeedback(false);
+  else if (a === "fbSkip") giveFeedback(true);
+  else if (a === "ciSend") sendCheckin();
+  else if (a === "coachRun") runCoach();
+  else if (a === "mic") toggleDictation(t.dataset.target);
   else if (a === "finish") finish();
   else if (a === "tick") {
     const id = t.dataset.ex, i = +t.dataset.i, s = state.draft.sets[id][i], e = EX[id];
@@ -573,6 +763,9 @@ document.addEventListener("click", e => {
 });
 document.addEventListener("input", e => {
   const t = e.target;
+  if (t.id === "fbText") { fbDraft.text = t.value; return; }
+  const ci = { ciKg: "kg", ciBf: "bf", ciSleep: "sleep", ciNote: "note" }[t.id];
+  if (ci) { ciDraft[ci] = t.value; return; }
   if (t.dataset.ex && state.draft) { state.draft.sets[t.dataset.ex][+t.dataset.i][t.dataset.f] = t.value.replace(",", "."); save(); return; }
   const p = state.profile;
   if (t.id === "pWeight") p.weight = parseFloat(t.value.replace(",", ".")) || p.weight;
@@ -600,8 +793,21 @@ document.addEventListener("submit", e => {
   save(); render();
 });
 
+releaseStale();
 render();
 setSync(false, "Saved on this device");
+
+(async () => {
+  if (!window.claude || !window.claude.use) return;
+  const [s, d] = await Promise.all([window.claude.use("sample").catch(() => null), window.claude.use("dictation").catch(() => null)]);
+  sample = s;
+  if (d) {
+    dict = d;
+    d.onFinal(({ text }) => appendDictated(text));
+    d.onState(({ state: st }) => { if (st === "idle" && dictTarget) { dictTarget = null; render(); } });
+  }
+  render();
+})();
 
 /* ---------- account sync ---------- */
 (async () => {
@@ -619,7 +825,7 @@ setSync(false, "Saved on this device");
       const remote = snap.data();
       const localCount = state.logs.length + state.weights.length;
       const remoteCount = (remote.logs || []).length + (remote.weights || []).length;
-      if (remoteCount >= localCount) state = Object.assign(DEFAULT(), JSON.parse(JSON.stringify(remote)));
+      if (remoteCount >= localCount) { state = Object.assign(DEFAULT(), JSON.parse(JSON.stringify(remote))); releaseStale(); }
       else flush();
     } else if (state.logs.length || state.weights.length || state.draft) {
       flush();
